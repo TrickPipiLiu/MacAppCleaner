@@ -1,0 +1,590 @@
+import SwiftUI
+import AppKit
+
+struct AppUninstallerView: View {
+    @ObservedObject var viewModel: AppViewModel
+
+    private var selectedLeftoverBytes: Int64 {
+        viewModel.currentAppLeftovers.filter(\.isSelected).reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    private var selectedLeftoverCount: Int {
+        viewModel.currentAppLeftovers.filter(\.isSelected).count
+    }
+
+    private var hasAdminItemsSelected: Bool {
+        viewModel.currentAppLeftovers.contains { $0.isSelected && $0.requiresAdmin }
+    }
+
+    private var allFilteredCombinedBytes: Int64 {
+        viewModel.filteredApps.reduce(0) { $0 + $1.combinedTotalBytes }
+    }
+
+    private var allFilteredLeftoverBytes: Int64 {
+        viewModel.filteredApps.reduce(0) { $0 + ($1.leftoverSizeBytes ?? 0) }
+    }
+
+    private var maxCombinedBytesInList: Int64 {
+        viewModel.filteredApps.map(\.combinedTotalBytes).max() ?? 1
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 统一 84pt 顶栏（与左侧边栏顶部分割线 100% 像素级水平贯通）
+            PageHeroHeader(
+                icon: "square.grid.2x2.fill",
+                iconTone: .accent,
+                title: "应用连根卸载",
+                subtitle: "融合 Bundle ID、签名 Team ID 与安装收据 (.bom)，按「本体 + 关联残留」总体积精准揪出空间大户"
+            ) {
+                HStack(spacing: 10) {
+                    ModernSearchField(
+                        placeholder: "搜索应用或 Bundle ID...",
+                        text: $viewModel.appSearchQuery,
+                        width: 205
+                    )
+
+                    Menu {
+                        ForEach(AppSortOrder.allCases) { order in
+                            Button {
+                                viewModel.appSortOrder = order
+                            } label: {
+                                if viewModel.appSortOrder == order {
+                                    Label(order.rawValue, systemImage: "checkmark")
+                                } else {
+                                    Text(order.rawValue)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AppTheme.brand)
+                            Text(shortSortLabel(viewModel.appSortOrder))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(AppTheme.textPrimary)
+                        }
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+
+                    Button {
+                        Task { await viewModel.loadInstalledApps() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("刷新")
+                        }
+                    }
+                    .buttonStyle(BrandPrimaryButtonStyle())
+                    .disabled(viewModel.isScanningApps)
+                }
+            }
+
+            // 下方左右双栏无边框精排结构
+            HStack(spacing: 0) {
+                // 左分栏：已安装第三方应用卡片列表
+                VStack(spacing: 0) {
+                    if viewModel.isScanningApps {
+                        VStack(spacing: 14) {
+                            ProgressView()
+                                .controlSize(.large)
+                            Text("正在扫描本机应用与开发者签名指纹...")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if viewModel.filteredApps.isEmpty {
+                        ContentUnavailableView(
+                            "未找到匹配的应用",
+                            systemImage: "app.dashed",
+                            description: Text("请尝试清空搜索关键词，或点击右上角刷新重新扫描")
+                        )
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 7) {
+                                ForEach(viewModel.filteredApps) { app in
+                                    AppListRowCard(
+                                        app: app,
+                                        maxBytes: maxCombinedBytesInList,
+                                        isSelected: viewModel.selectedAppID == app.id
+                                    ) {
+                                        viewModel.selectApp(app)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 12)
+                        }
+                    }
+
+                    // 左下角体积汇总统计舱
+                    HStack(spacing: 8) {
+                        if viewModel.isCalculatingCombinedSizes {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("并发汇总关联残留 \(viewModel.combinedSizeCalculatedCount)/\(viewModel.installedApps.count)...")
+                                .font(.system(size: 11))
+                                .foregroundStyle(AppTheme.textSecondary)
+                        } else {
+                            Image(systemName: "chart.pie.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(AppTheme.brand)
+                            Text("共 \(viewModel.filteredApps.count) 款 · 总占 \(ByteFormatter.string(from: allFilteredCombinedBytes))（残留 \(ByteFormatter.string(from: allFilteredLeftoverBytes))）")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+                    .background(AppTheme.headerFooterSurface)
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(AppTheme.dividerLine)
+                            .frame(height: 1)
+                    }
+                }
+                .frame(width: 356)
+                .background(AppTheme.sidebarBackground.opacity(0.45))
+
+                // 细微垂直分割线
+                Rectangle()
+                    .fill(AppTheme.dividerLine)
+                    .frame(width: 1)
+
+                // 右分栏：选中应用详情头卡 + 分级残留列表
+                VStack(spacing: 0) {
+                    if let app = viewModel.selectedApp {
+                        // 应用详情概览卡区
+                        VStack(spacing: 14) {
+                            HStack(spacing: 16) {
+                                Image(nsImage: app.icon)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: 58, height: 58)
+                                    .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 8) {
+                                        Text(app.displayName)
+                                            .font(.system(size: 19, weight: .bold, design: .rounded))
+                                            .foregroundStyle(AppTheme.textPrimary)
+                                            .lineLimit(1)
+
+                                        StatusTagPill(text: "v\(app.version)", tone: .accent)
+
+                                        if let tid = app.teamIdentifier, !tid.isEmpty {
+                                            StatusTagPill(text: "Team \(tid)", icon: "checkmark.seal.fill", tone: .emerald)
+                                        }
+                                    }
+
+                                    Text(app.bundleIdentifier.isEmpty ? "无 Bundle Identifier" : app.bundleIdentifier)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(AppTheme.textSecondary)
+
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "folder")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(AppTheme.textTertiary)
+                                        Text(app.bundleURL.path)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(AppTheme.textSecondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Button("在访达中查看") {
+                                            PermissionManager.revealInFinder(path: app.bundleURL.path)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(AppTheme.brand)
+                                    }
+                                }
+
+                                Spacer()
+                            }
+
+                            // 三列空间拆分统计微卡
+                            let assocBytes = viewModel.currentAppLeftovers
+                                .filter { $0.category != .appBundle }
+                                .reduce(Int64(0)) { $0 + $1.sizeBytes }
+
+                            HStack(spacing: 10) {
+                                MiniSpaceStatBox(
+                                    label: "应用本体 (.app)",
+                                    bytesText: ByteFormatter.string(from: app.bundleSizeBytes),
+                                    icon: "app.fill",
+                                    tone: .ocean
+                                )
+                                MiniSpaceStatBox(
+                                    label: "检出关联残留 (\(max(0, viewModel.currentAppLeftovers.count - 1)) 处)",
+                                    bytesText: ByteFormatter.string(from: assocBytes),
+                                    icon: "externaldrive.fill.badge.timemachine",
+                                    tone: assocBytes > 0 ? .amber : .slate
+                                )
+                                MiniSpaceStatBox(
+                                    label: "当前勾选合计",
+                                    bytesText: ByteFormatter.string(from: selectedLeftoverBytes),
+                                    icon: "sparkles",
+                                    tone: .accent
+                                )
+                            }
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 16)
+                        .background(AppTheme.headerFooterSurface)
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(AppTheme.dividerLine)
+                                .frame(height: 1)
+                        }
+
+                        // 快捷勾选范围栏
+                        HStack(spacing: 8) {
+                            Text("勾选策略")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(AppTheme.textTertiary)
+
+                            Button("推荐（精确 + 高置信）") {
+                                viewModel.setAllLeftoversSelection(true, onlyExactAndHigh: true)
+                            }
+                            .buttonStyle(SubtleSecondaryButtonStyle())
+
+                            Button("全选所有项") {
+                                viewModel.setAllLeftoversSelection(true, onlyExactAndHigh: false)
+                            }
+                            .buttonStyle(SubtleSecondaryButtonStyle())
+
+                            Button("全部取消") {
+                                viewModel.setAllLeftoversSelection(false)
+                            }
+                            .buttonStyle(SubtleSecondaryButtonStyle())
+
+                            Spacer()
+
+                            if hasAdminItemsSelected {
+                                StatusTagPill(
+                                    text: "含系统级目录 · 清理时请求一次授权",
+                                    icon: "lock.shield.fill",
+                                    tone: .amber
+                                )
+                            }
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.canvasBackground)
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(AppTheme.dividerLine)
+                                .frame(height: 1)
+                        }
+
+                        // 关联残留分组滚动列表
+                        if viewModel.isScanningLeftovers {
+                            VStack(spacing: 14) {
+                                ProgressView()
+                                    .controlSize(.large)
+                                Text("正在深度穿透检索 ~/Library、/Library 与安装收据 (.bom)...")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if viewModel.currentAppLeftovers.isEmpty {
+                            ContentUnavailableView(
+                                "未检测到可清理条目",
+                                systemImage: "checkmark.seal",
+                                description: Text("该应用可能是受保护的系统组件或尚未产生关联文件")
+                            )
+                        } else {
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 18) {
+                                    ForEach(MatchConfidence.allCases, id: \.self) { conf in
+                                        let groupItems = viewModel.currentAppLeftovers.filter { $0.confidence == conf }
+                                        if !groupItems.isEmpty {
+                                            VStack(alignment: .leading, spacing: 10) {
+                                                ConfidenceSectionHeader(confidence: conf, count: groupItems.count)
+
+                                                VStack(spacing: 0) {
+                                                    ForEach(Array(groupItems.enumerated()), id: \.element.id) { idx, item in
+                                                        LeftoverRowView(item: item) {
+                                                            viewModel.toggleLeftoverSelection(itemID: item.id)
+                                                        }
+                                                        .padding(.horizontal, 14)
+                                                        .padding(.vertical, 10)
+
+                                                        if idx < groupItems.count - 1 {
+                                                            Rectangle()
+                                                                .fill(AppTheme.dividerLine)
+                                                                .frame(height: 1)
+                                                                .padding(.leading, 48)
+                                                        }
+                                                    }
+                                                }
+                                                .elevatedCard(padding: 0, cornerRadius: 12)
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(22)
+                            }
+                        }
+
+                        StickyActionFooter(
+                            safetyHint: "所有勾选项仅移入系统「废纸篓」并留存审计路径，绝不调用 rm 直接抹除",
+                            selectedCount: selectedLeftoverCount,
+                            selectedBytes: selectedLeftoverBytes,
+                            buttonTitle: viewModel.isExecutingCleanup ? "正在安全移入废纸篓..." : "连根移入废纸篓",
+                            isProcessing: viewModel.isExecutingCleanup
+                        ) {
+                            viewModel.showAppUninstallConfirm = true
+                        }
+                    } else {
+                        ContentUnavailableView(
+                            "从左侧选择一款应用检视残留明细",
+                            systemImage: "sidebar.left",
+                            description: Text("左侧已自动汇总「应用本体 + 关联残留」合并总体积，支持一键按残留大小排序揪出隐形空间大户")
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(AppTheme.canvasBackground)
+            }
+        }
+        .confirmationDialog(
+            "确认将「\(viewModel.selectedApp?.displayName ?? "")」及关联残留移入废纸篓？",
+            isPresented: $viewModel.showAppUninstallConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("移入废纸篓（共 \(selectedLeftoverCount) 项，\(ByteFormatter.string(from: selectedLeftoverBytes))）", role: .destructive) {
+                Task { await viewModel.executeAppUninstall() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("若目标应用正在运行将自动先优雅退出；所有文件均进入废纸篓，随时可以还原。")
+        }
+    }
+
+    private func shortSortLabel(_ order: AppSortOrder) -> String {
+        switch order {
+        case .combinedSizeDesc: return "总占用排序"
+        case .leftoverSizeDesc: return "残留量排序"
+        case .bundleSizeDesc: return "本体大小"
+        case .nameAsc: return "名称 A-Z"
+        case .recentModified: return "最近更新"
+        }
+    }
+}
+
+private struct AppListRowCard: View {
+    let app: InstalledApp
+    let maxBytes: Int64
+    let isSelected: Bool
+    let onSelect: () -> Void
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 11) {
+                Image(nsImage: app.icon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 38, height: 38)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(app.displayName)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isSelected ? AppTheme.brand : AppTheme.textPrimary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        Text(ByteFormatter.string(from: app.combinedTotalBytes))
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(isSelected ? AppTheme.brand : AppTheme.textPrimary)
+                    }
+
+                    ProportionalVolumeBar(
+                        value: app.combinedTotalBytes,
+                        maxTotal: maxBytes,
+                        tint: (app.leftoverSizeBytes ?? 0) > 150_000_000 ? AppTheme.ochre : AppTheme.brand
+                    )
+
+                    HStack(spacing: 4) {
+                        Text(app.bundleIdentifier.isEmpty ? app.name : app.bundleIdentifier)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(AppTheme.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Spacer(minLength: 4)
+
+                        if let leftBytes = app.leftoverSizeBytes {
+                            if leftBytes > 0 {
+                                Text("残留 \(ByteFormatter.string(from: leftBytes))")
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(leftBytes > 100_000_000 ? AppTheme.ochre : AppTheme.textSecondary)
+                            } else {
+                                Text("无残留")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(AppTheme.textTertiary)
+                            }
+                        } else {
+                            Text("计算中...")
+                                .font(.system(size: 10))
+                                .foregroundStyle(AppTheme.textTertiary)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isSelected ? AppTheme.selectedCardSurface : AppTheme.cardSurface)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? AppTheme.brand.opacity(0.35) : AppTheme.borderSubtle,
+                        lineWidth: isSelected ? 1.2 : 1
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct MiniSpaceStatBox: View {
+    let label: String
+    let bytesText: String
+    let icon: String
+    let tone: SemanticTone
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(tone.foreground)
+                .frame(width: 28, height: 28)
+                .background(tone.softBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
+                Text(bytesText)
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.textPrimary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity)
+        .background(AppTheme.cardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(AppTheme.borderSubtle, lineWidth: 1)
+        }
+    }
+}
+
+/// 全站复用的柔和高级单行残留条目组件
+struct LeftoverRowView: View {
+    let item: LeftoverItem
+    let onToggle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            CheckToggleBox(isChecked: item.isSelected, action: onToggle)
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(AppTheme.subtleFill)
+                    .frame(width: 32, height: 32)
+                Image(systemName: item.category.symbolName)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(AppTheme.textSecondary)
+            }
+
+            VStack(alignment: .leading, spacing: 3.5) {
+                HStack(spacing: 8) {
+                    Text(item.fileName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+
+                    StatusTagPill(text: item.category.rawValue, tone: .slate)
+
+                    if item.requiresAdmin {
+                        StatusTagPill(text: "系统级需授权", icon: "lock.fill", tone: .amber)
+                    }
+                }
+
+                Text(item.path)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(AppTheme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Text(item.matchReason)
+                    .font(.system(size: 11))
+                    .foregroundStyle(item.confidence == .heuristic ? AppTheme.ochre : AppTheme.textSecondary)
+            }
+
+            Spacer(minLength: 10)
+
+            Text(ByteFormatter.string(from: item.sizeBytes))
+                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(AppTheme.textPrimary)
+
+            FinderRevealButton(path: item.path, tooltip: "在访达中定位核实该文件")
+        }
+    }
+}
+
+struct ConfidenceSectionHeader: View {
+    let confidence: MatchConfidence
+    let count: Int
+
+    var tone: SemanticTone {
+        switch confidence {
+        case .exact: return .emerald
+        case .high: return .ocean
+        case .heuristic: return .amber
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(tone.foreground)
+                .frame(width: 7.5, height: 7.5)
+
+            Text(confidence.rawValue)
+                .font(.system(size: 12.5, weight: .bold))
+                .foregroundStyle(AppTheme.textPrimary)
+
+            StatusTagPill(text: "\(count) 项", tone: tone)
+
+            if confidence == .heuristic {
+                Text("默认不勾选 · 建议点击右侧图标在访达核实后再决定")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(AppTheme.ochre)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 4)
+    }
+}

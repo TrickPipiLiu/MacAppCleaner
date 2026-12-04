@@ -1,0 +1,410 @@
+import Foundation
+
+/// 核心防误删安全引擎：采用「正向作用域白名单 (Allowlist) + 系统核心禁区黑名单 (Blocklist)」双层铁闸
+enum SafetyGuard {
+
+    /// 第一层硬黑名单：任何情况下绝对禁止触碰的系统、配置与包管理安装根路径前缀
+    static let forbiddenPathPrefixes: [String] = [
+        "/System",
+        "/usr/bin",
+        "/usr/sbin",
+        "/usr/lib",
+        "/usr/libexec",
+        "/usr/share",
+        "/bin",
+        "/sbin",
+        "/private/etc",
+        "/etc",
+        "/dev",
+        "/cores",
+        "/opt/homebrew",
+        "/usr/local/Cellar",
+        "/usr/local/Homebrew",
+        "/usr/local/bin",
+        "/Library/Apple",
+        "/Library/Extensions",
+        "/Library/SystemExtensions",
+        "/Library/KernelCollections",
+        "/Library/Keychains",
+        "/Library/Security",
+        "/Library/Frameworks",
+        "/Library/Filesystems",
+        "/Library/Fonts",
+        "/Library/Updates",
+        "/Library/Preferences/SystemConfiguration",
+        "/private/var/vm",
+        "/private/var/root",
+        "/private/var/folders"
+    ]
+
+    /// 绝对禁止整目录删除的一级容器根路径与开发者敏感凭证
+    static func protectedContainerRoots(homeDir: String = NSHomeDirectory()) -> Set<String> {
+        let roots: [String] = [
+            "/",
+            "/Applications",
+            "/Applications/Utilities",
+            "/Library",
+            "/Library/Application Support",
+            "/Library/Caches",
+            "/Library/Preferences",
+            "/Library/LaunchAgents",
+            "/Library/LaunchDaemons",
+            "/Library/PrivilegedHelperTools",
+            "/Library/Logs",
+            "/Users",
+            "/Volumes",
+            "/var",
+            "/private/var",
+            "/private/var/db",
+            "/private/var/db/receipts",
+            "/var/db/receipts",
+            homeDir,
+            "\(homeDir)/Applications",
+            "\(homeDir)/Desktop",
+            "\(homeDir)/Documents",
+            "\(homeDir)/Downloads",
+            "\(homeDir)/Movies",
+            "\(homeDir)/Music",
+            "\(homeDir)/Pictures",
+            "\(homeDir)/Public",
+            "\(homeDir)/.Trash",
+            "\(homeDir)/.ssh",
+            "\(homeDir)/.gnupg",
+            "\(homeDir)/.aws",
+            "\(homeDir)/.kube",
+            "\(homeDir)/.zshrc",
+            "\(homeDir)/.bashrc",
+            "\(homeDir)/.zprofile",
+            "\(homeDir)/.gitconfig",
+            "\(homeDir)/.npm",
+            "\(homeDir)/.npmrc",
+            "\(homeDir)/.yarnrc",
+            "\(homeDir)/.yarnrc.yml",
+            "\(homeDir)/.netrc",
+            "\(homeDir)/.nuget",
+            "\(homeDir)/.cocoapods",
+            "\(homeDir)/.orbstack",
+            "\(homeDir)/.colima",
+            "\(homeDir)/Library",
+            "\(homeDir)/Library/org.swift.swiftpm",
+            "\(homeDir)/Library/Developer",
+            "\(homeDir)/Library/Developer/Xcode",
+            "\(homeDir)/Library/Developer/CoreSimulator",
+            "\(homeDir)/Library/Developer/CoreSimulator/Devices",
+            "\(homeDir)/Library/Application Support",
+            "\(homeDir)/Library/Application Support/JetBrains",
+            "\(homeDir)/Library/Caches",
+            "\(homeDir)/Library/Caches/JetBrains",
+            "\(homeDir)/Library/Preferences",
+            "\(homeDir)/Library/Containers",
+            "\(homeDir)/Library/Group Containers",
+            "\(homeDir)/Library/Saved Application State",
+            "\(homeDir)/Library/LaunchAgents",
+            "\(homeDir)/Library/Logs",
+            "\(homeDir)/Library/Logs/JetBrains",
+            "\(homeDir)/Library/HTTPStorages",
+            "\(homeDir)/Library/WebKit",
+            "\(homeDir)/Library/Keychains",
+            "\(homeDir)/Library/Mail",
+            "\(homeDir)/Library/Messages",
+            "\(homeDir)/Library/Safari",
+            "\(homeDir)/Library/Photos",
+            "\(homeDir)/Library/Calendars",
+            "\(homeDir)/Library/Contacts",
+            "\(homeDir)/Library/Notes",
+            "\(homeDir)/Library/Reminders",
+            "\(homeDir)/Library/Passwords",
+            "\(homeDir)/Library/Mobile Documents",
+            "\(homeDir)/Library/CloudStorage"
+        ]
+        return Set(roots.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+    }
+
+    /// 正向白名单：允许清理的 ~/Library 与 /Library 精确子目录作用域（未在此白名单内的子目录如 Keychains、Mobile Documents/iCloud、Mail、Notes 等一律整树锁死拦截！）
+    private static func allowedLibrarySubtreePrefixes(homeDir: String) -> [String] {
+        let rawPrefixes = [
+            "\(homeDir)/Library/Application Support/",
+            "\(homeDir)/Library/Caches/",
+            "\(homeDir)/Library/Preferences/",
+            "\(homeDir)/Library/Containers/",
+            "\(homeDir)/Library/Group Containers/",
+            "\(homeDir)/Library/Saved Application State/",
+            "\(homeDir)/Library/HTTPStorages/",
+            "\(homeDir)/Library/WebKit/",
+            "\(homeDir)/Library/Logs/",
+            "\(homeDir)/Library/LaunchAgents/",
+            "\(homeDir)/Library/Developer/Xcode/DerivedData",
+            "\(homeDir)/Library/Developer/CoreSimulator/Devices/",
+            "\(homeDir)/Library/Developer/CoreSimulator/Caches",
+            "/Library/Application Support/",
+            "/Library/Caches/",
+            "/Library/Preferences/",
+            "/Library/Logs/",
+            "/Library/LaunchAgents/",
+            "/Library/LaunchDaemons/",
+            "/Library/PrivilegedHelperTools/"
+        ]
+        return rawPrefixes.map { path in
+            let hasSlash = path.hasSuffix("/")
+            let std = URL(fileURLWithPath: path).standardizedFileURL.path
+            return hasSlash && !std.hasSuffix("/") ? std + "/" : std
+        }
+    }
+
+    /// 正向白名单：允许清理的用户隐藏开发缓存目录
+    private static func allowedExactDotCachePaths(homeDir: String) -> Set<String> {
+        let paths = [
+            "\(homeDir)/.npm/_cacache",
+            "\(homeDir)/.npm/_logs",
+            "\(homeDir)/.local/share/NuGet/v3-cache",
+            "\(homeDir)/.local/share/NuGet/http-cache"
+        ]
+        return Set(paths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+    }
+
+    /// 绝对禁止强制退出的核心桌面与终端会话进程 Bundle ID
+    static let protectedRunningProcessBundleIDs: Set<String> = [
+        "com.apple.finder",
+        "com.apple.dock",
+        "com.apple.systemuiserver",
+        "com.apple.loginwindow",
+        "com.apple.terminal",
+        "com.googlecode.iterm2",
+        "dev.warp.warp-stable",
+        "com.nanhanbeicha.macappcleaner"
+    ]
+
+    static let sharedVendorFolderNames: Set<String> = [
+        "apple", "google", "microsoft", "adobe", "jetbrains", "mozilla",
+        "autodesk", "valve", "steam", "epic", "oracle", "sun", "java",
+        "chromium", "electron", "cef", "unity", "unrealengine", "steinberg",
+        "native instruments", "logitech", "razer", "synology", "dropbox",
+        "tencent", "alibaba", "bytedance", "netease", "homebrew"
+    ]
+
+    static let developerAndSystemIdentifierPrefixes: [String] = [
+        "com.apple.",
+        "group.com.apple.",
+        "systemgroup.com.apple.",
+        "org.cups.",
+        "org.openbsd.",
+        "org.x.",
+        "com.openssh.",
+        "org.swift.",
+        "org.llvm.",
+        "io.flutter.",
+        "org.cocoapods.",
+        "sh.brew.",
+        "homebrew."
+    ]
+
+    static func isAppleProtectedIdentifier(_ identifier: String, signingAuthority: String? = nil) -> Bool {
+        let lower = identifier.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if lower.hasPrefix("com.apple.") || lower.hasPrefix("group.com.apple.") || lower.hasPrefix("systemgroup.com.apple.") {
+            return true
+        }
+        if let authority = signingAuthority, authority == "Software Signing" {
+            return true
+        }
+        return false
+    }
+
+    static func isUnsafeGenericOrVendorName(_ folderName: String) -> Bool {
+        let trimmed = folderName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.count < 3 {
+            return true
+        }
+        if sharedVendorFolderNames.contains(trimmed) {
+            return true
+        }
+        let genericWords: Set<String> = [
+            "app", "apps", "application", "cache", "caches", "config", "data",
+            "default", "defaults", "common", "shared", "plugins", "extensions",
+            "logs", "log", "temp", "tmp", "trash", "user", "users", "system",
+            "library", "helper", "helpers", "updater", "update", "crashreporter",
+            "webkit", "httpstorages", "preferences", "containers"
+        ]
+        return genericWords.contains(trimmed)
+    }
+
+    /// 核心双向校验（黑名单拦截 + 正向白名单准入）：返回 nil 表示安全；非 nil 表示越界拦截原因
+    static func rejectionReason(for url: URL, homeDir: String = NSHomeDirectory()) -> String? {
+        let standardizedPath = url.standardizedFileURL.path
+        if standardizedPath.isEmpty || standardizedPath == "/" {
+            return "根目录受硬性保护"
+        }
+
+        if protectedContainerRoots(homeDir: homeDir).contains(standardizedPath) {
+            return "系统、用户核心父目录或开发者凭证受保护，禁止整目录移除"
+        }
+
+        // 拦截容器引擎底层虚拟磁盘文件（防止数据库卷丢失）
+        let lowerPath = standardizedPath.lowercased()
+        if lowerPath.hasSuffix("/docker.raw")
+            || lowerPath.hasSuffix("/docker.qcow2")
+            || lowerPath.contains("/com.docker.docker/data/vms/")
+            || lowerPath.contains(".dev.orbstack/data/")
+            || lowerPath.contains("/dev.orbstack/data/")
+            || lowerPath.contains("/.orbstack/data")
+            || lowerPath.contains("/.colima/")
+            || lowerPath.contains("/.lima/colima/") {
+            return "容器虚拟磁盘镜像受硬性保护，请通过 Docker 无损指令回收空间"
+        }
+
+        // 拦截黑名单路径前缀
+        for prefix in forbiddenPathPrefixes {
+            if standardizedPath == prefix || standardizedPath.hasPrefix(prefix + "/") {
+                return "命中 macOS 核心系统或配置保护禁区 (\(prefix))"
+            }
+        }
+
+        // 拦截 Apple 原生系统命名空间条目
+        let lastComponent = url.lastPathComponent.lowercased()
+        if lastComponent.hasPrefix("com.apple.") || lastComponent.hasPrefix("group.com.apple.") || lastComponent.hasPrefix("systemgroup.com.apple.") {
+            return "Apple 原生系统组件受保护"
+        }
+
+        // 非符号链接需额外校验解析后的真实物理路径，防止软链指向受保护目录
+        let isSymlink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+        let effectiveCheckPath: String
+        if !isSymlink {
+            let resolvedPath = url.resolvingSymlinksInPath().path
+            if protectedContainerRoots(homeDir: homeDir).contains(resolvedPath) {
+                return "真实路径指向核心保护目录"
+            }
+            for prefix in forbiddenPathPrefixes {
+                if resolvedPath == prefix || resolvedPath.hasPrefix(prefix + "/") {
+                    return "真实路径位于系统保护区 (\(prefix))"
+                }
+            }
+            effectiveCheckPath = resolvedPath
+        } else {
+            effectiveCheckPath = standardizedPath
+        }
+
+        // 第二道铁闸：正向白名单作用域准入检查（不在准入作用域内的任何用户文稿、iCloud、钥匙串、邮件、外部磁盘一律拒绝！）
+        if !matchesPositiveAllowedScope(standardizedPath: standardizedPath, resolvedPath: effectiveCheckPath, url: url, homeDir: homeDir) {
+            return "超出允许清理的安全目录白名单作用域 (\(standardizedPath))"
+        }
+
+        return nil
+    }
+
+    private static func matchesPositiveAllowedScope(
+        standardizedPath: String,
+        resolvedPath: String,
+        url: URL,
+        homeDir: String
+    ) -> Bool {
+        // 1. 应用程序包：仅允许 /Applications 或 ~/Applications 下的 .app 包本体
+        let appRoots = ["/Applications/", "\(homeDir)/Applications/"]
+        if appRoots.contains(where: { standardizedPath.hasPrefix($0) || resolvedPath.hasPrefix($0) }) {
+            return url.pathExtension.lowercased() == "app"
+        }
+
+        // 2. 精确授权的用户隐藏开发缓存目录
+        let dotCaches = allowedExactDotCachePaths(homeDir: homeDir)
+        if dotCaches.contains(standardizedPath) || dotCaches.contains(resolvedPath) {
+            return true
+        }
+
+        // 3. /var/db/receipts 安装收据（仅允许 .plist 与 .bom 收据文件）
+        let receiptPrefixes = ["/var/db/receipts/", "/private/var/db/receipts/"]
+        if receiptPrefixes.contains(where: { standardizedPath.hasPrefix($0) || resolvedPath.hasPrefix($0) }) {
+            let ext = url.pathExtension.lowercased()
+            return ext == "plist" || ext == "bom"
+        }
+
+        // 4. ~/Library 与 /Library 下的受控白名单子目录（自动拦截 Keychains、Mobile Documents/iCloud、Mail、Notes、Fonts、Frameworks 等）
+        for allowedPrefix in allowedLibrarySubtreePrefixes(homeDir: homeDir) {
+            if allowedPrefix.hasSuffix("/") {
+                if standardizedPath.hasPrefix(allowedPrefix) || resolvedPath.hasPrefix(allowedPrefix) {
+                    return true
+                }
+            } else {
+                if standardizedPath == allowedPrefix || resolvedPath == allowedPrefix
+                    || standardizedPath.hasPrefix(allowedPrefix + "/") || resolvedPath.hasPrefix(allowedPrefix + "/") {
+                    return true
+                }
+            }
+        }
+
+        // 5. 本地开发工程构建产物：必须同时通过 ProjectArtifactScanner 的同级工程清单文件强特征验证（如存在 .csproj / package.json / Package.swift）
+        //    并且绝对不能位于个人隐私文稿媒体目录（Documents/Pictures/Movies/Music/Desktop 根目录等除外）或系统目录
+        if ProjectArtifactScanner.verifyBuildArtifactDirectory(url) != nil {
+            let bannedPersonalPrefixes = [
+                "\(homeDir)/Library/",
+                "\(homeDir)/Pictures/",
+                "\(homeDir)/Movies/",
+                "\(homeDir)/Music/",
+                "\(homeDir)/.ssh/",
+                "\(homeDir)/.gnupg/"
+            ]
+            if !bannedPersonalPrefixes.contains(where: { standardizedPath.hasPrefix($0) || resolvedPath.hasPrefix($0) }) {
+                return true
+            }
+        }
+
+        // 6. 单元测试临时夹具目录（仅限系统临时目录下的 macappcleaner 专用夹具）
+        let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory()).standardizedFileURL.path
+        if standardizedPath.hasPrefix(tmpDir + "/macappcleaner-") {
+            return true
+        }
+
+        return false
+    }
+
+    static func isSafeToTrash(_ url: URL) -> Bool {
+        rejectionReason(for: url) == nil
+    }
+
+    static func calculateSizeBytes(at url: URL) -> Int64 {
+        let fm = FileManager.default
+        if let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]) {
+            if values.isSymbolicLink == true {
+                return Int64(values.fileSize ?? 0)
+            }
+            if values.isRegularFile == true {
+                return Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0)
+            }
+        }
+
+        var total: Int64 = 0
+        let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: keys,
+            options: [],
+            errorHandler: { _, _ in true }
+        ) else {
+            return 0
+        }
+
+        for case let fileURL as URL in enumerator {
+            if fileURL.lastPathComponent == ".DS_Store" { continue }
+            guard let values = try? fileURL.resourceValues(forKeys: Set(keys)) else { continue }
+            if values.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                continue
+            }
+            if values.isRegularFile == true {
+                total += Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0)
+            }
+        }
+        return total
+    }
+
+    static func requiresAdminToModify(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        let parentPath = url.deletingLastPathComponent().path
+        if !fm.isWritableFile(atPath: parentPath) {
+            return true
+        }
+        if let attrs = try? fm.attributesOfItem(atPath: url.path),
+           let ownerID = attrs[.ownerAccountID] as? NSNumber,
+           ownerID.uint32Value == 0 && getuid() != 0 {
+            return true
+        }
+        return false
+    }
+}

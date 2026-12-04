@@ -1,0 +1,1025 @@
+import Foundation
+import SwiftUI
+import AppKit
+
+enum SidebarSection: String, CaseIterable, Identifiable {
+    case uninstaller = "应用连根卸载"
+    case developerCaches = "开发者缓存与项目瘦身"
+    case orphans = "孤儿残留清理"
+    case daemonsAndReceipts = "后台服务与收据"
+    case trashMonitor = "废纸篓监听与自启"
+    case safetyAudit = "安全边界自检"
+    case history = "清理审计日志"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .uninstaller: return "square.grid.2x2.fill"
+        case .developerCaches: return "wrench.and.screwdriver.fill"
+        case .orphans: return "sparkles.rectangle.stack.fill"
+        case .daemonsAndReceipts: return "gearshape.2.fill"
+        case .trashMonitor: return "trash.circle.fill"
+        case .safetyAudit: return "checkmark.shield.fill"
+        case .history: return "clock.arrow.circlepath"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .uninstaller: return "按本体 + 残留总体积排序"
+        case .developerCaches: return "包缓存 · 闲置工程 · 模拟器/Docker"
+        case .orphans: return "清理已删软件遗留垃圾"
+        case .daemonsAndReceipts: return "LaunchDaemons 与 .pkg"
+        case .trashMonitor: return "开机静默驻留与拖入弹窗"
+        case .safetyAudit: return "双向白名单与越界干跑测试"
+        case .history: return "全部移入废纸篓可回溯"
+        }
+    }
+}
+
+struct CustomAuditProbeOutcome {
+    let isBlocked: Bool
+    let detail: String
+}
+
+enum ServiceFilterMode: String, CaseIterable, Identifiable {
+    case all = "全部第三方项"
+    case orphanOnly = "仅孤儿/失效项"
+    case daemons = "系统守护 (Daemons)"
+    case agents = "登录代理 (Agents)"
+    case helpers = "特权助手 (Helpers)"
+    case receipts = "安装收据 (.pkg)"
+
+    var id: String { rawValue }
+}
+
+struct StatusBanner: Identifiable {
+    let id = UUID()
+    let isWarning: Bool
+    let title: String
+    let detail: String
+}
+
+@MainActor
+final class AppViewModel: ObservableObject {
+
+    private static let savedProjectRootsKey = "MacAppCleaner.SavedProjectWorkspaceRoots"
+
+    @Published var selectedSection: SidebarSection = .uninstaller
+    @Published var hasFullDiskAccess: Bool = false
+
+    // 模块 1：已安装应用卸载 + 后台并发汇总「本体 + 关联残留」总体积
+    @Published var installedApps: [InstalledApp] = []
+    @Published var isScanningApps: Bool = false
+    @Published var isCalculatingCombinedSizes: Bool = false
+    @Published var combinedSizeCalculatedCount: Int = 0
+    @Published var selectedAppID: String?
+    @Published var currentAppLeftovers: [LeftoverItem] = []
+    @Published var isScanningLeftovers: Bool = false
+    @Published var appSearchQuery: String = ""
+    @Published var appSortOrder: AppSortOrder = .combinedSizeDesc
+
+    private var cachedLeftoversByAppID: [String: [LeftoverItem]] = [:]
+    private var appScanGeneration = UUID()
+
+    // 模块 2A：开发者全局工具与包管理缓存
+    @Published var devSubTab: DevModuleSubTab = .globalCaches
+    @Published var devCacheItems: [DevCacheItem] = []
+    @Published var protectedJetBrainsNotes: [String] = []
+    @Published var isScanningDevCaches: Bool = false
+    @Published var hasScannedDevCachesOnce: Bool = false
+    @Published var devCacheEcosystemFilter: DevCacheEcosystem? = nil
+
+    // 模块 2B：闲置开发项目构建产物扫描
+    @Published var projectScanRoots: [URL] = []
+    @Published var staleDaysThreshold: StaleDaysThreshold = .days30
+    @Published var projectArtifactGroups: [ProjectArtifactGroup] = []
+    @Published var isScanningProjectArtifacts: Bool = false
+    @Published var hasScannedProjectArtifactsOnce: Bool = false
+    @Published var projectArtifactKindFilter: ProjectArtifactKind? = nil
+    @Published var projectSearchQuery: String = ""
+
+    // 模块 2C：iOS Simulator 闲置模拟器与 Docker 空间引导
+    @Published var simDockerSnapshot: SimulatorAndDockerSnapshot? = nil
+    @Published var isScanningSimDocker: Bool = false
+    @Published var isRunningDockerPrune: Bool = false
+
+    // 模块 3：孤儿残留清理
+    @Published var orphanGroups: [OrphanGroup] = []
+    @Published var isScanningOrphans: Bool = false
+    @Published var hasScannedOrphansOnce: Bool = false
+    @Published var orphanSearchQuery: String = ""
+
+    // 模块 4：后台服务与 .pkg 收据
+    @Published var serviceEntries: [SystemServiceEntry] = []
+    @Published var isScanningServices: Bool = false
+    @Published var hasScannedServicesOnce: Bool = false
+    @Published var serviceFilter: ServiceFilterMode = .all
+    @Published var serviceSearchQuery: String = ""
+
+    // 模块 6：可视化安全边界自检与自定义路径探测器
+    @Published var safetyAuditReport: SafetyAuditReport? = nil
+    @Published var isRunningSafetyAudit: Bool = false
+    @Published var customAuditProbePath: String = ""
+    @Published var customAuditProbeResult: CustomAuditProbeOutcome? = nil
+
+    // 模块 7：历史记录与全局确认弹窗状态
+    @Published var historyRecords: [CleanupRecord] = []
+    @Published var isExecutingCleanup: Bool = false
+    @Published var statusBanner: StatusBanner?
+    @Published var showAppUninstallConfirm: Bool = false
+    @Published var showDevCachesConfirm: Bool = false
+    @Published var showProjectArtifactsConfirm: Bool = false
+    @Published var showSimulatorTrashConfirm: Bool = false
+    @Published var showDockerPruneConfirm: Bool = false
+    @Published var showOrphansConfirm: Bool = false
+    @Published var showServicesConfirm: Bool = false
+    @Published var isManualTrashScanning: Bool = false
+
+    let trashWatcher = TrashWatcher()
+
+    init() {
+        refreshPermissionState()
+        historyRecords = CleanerService.loadHistory()
+        loadInitialProjectScanRoots()
+        trashWatcher.startMonitoring()
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshPermissionState()
+                LoginItemManager.shared.refreshStatus()
+            }
+        }
+    }
+
+    func refreshPermissionState() {
+        hasFullDiskAccess = PermissionManager.hasFullDiskAccess()
+    }
+
+    // MARK: - 模块 1：应用扫描与「本体 + 关联残留」合并总体积并发计算
+
+    var filteredApps: [InstalledApp] {
+        let q = appSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base = q.isEmpty ? installedApps : installedApps.filter {
+            $0.displayName.lowercased().contains(q)
+            || $0.name.lowercased().contains(q)
+            || $0.bundleIdentifier.lowercased().contains(q)
+        }
+        return InstalledApp.sortApps(base, by: appSortOrder)
+    }
+
+    var selectedApp: InstalledApp? {
+        guard let id = selectedAppID else { return nil }
+        return installedApps.first { $0.id == id }
+    }
+
+    func loadInstalledApps() async {
+        guard !isScanningApps else { return }
+        let generation = UUID()
+        appScanGeneration = generation
+        cachedLeftoversByAppID.removeAll()
+        isScanningApps = true
+
+        let scanned = await Task.detached(priority: .userInitiated) {
+            AppScanner.scanInstalledApps(includeAppleAppsInApplicationsFolder: false)
+        }.value
+
+        guard appScanGeneration == generation else { return }
+        installedApps = scanned
+        isScanningApps = false
+
+        if let currentID = selectedAppID, scanned.contains(where: { $0.id == currentID }) {
+            await scanLeftoversForSelectedApp()
+        } else if let first = filteredApps.first {
+            selectedAppID = first.id
+            await scanLeftoversForSelectedApp()
+        } else {
+            currentAppLeftovers = []
+        }
+
+        // 启动后台高并发残留体积预扫描，实时填充分发「应用本体 + 关联残留」合并总体积
+        Task {
+            await precomputeAllLeftoverSizes(for: scanned, generation: generation)
+        }
+    }
+
+    private func precomputeAllLeftoverSizes(for apps: [InstalledApp], generation: UUID) async {
+        guard !apps.isEmpty else { return }
+        isCalculatingCombinedSizes = true
+        combinedSizeCalculatedCount = 0
+
+        let chunkSize = 6
+        var startIndex = 0
+
+        while startIndex < apps.count {
+            guard appScanGeneration == generation else {
+                isCalculatingCombinedSizes = false
+                return
+            }
+            let endIndex = min(startIndex + chunkSize, apps.count)
+            let batch = Array(apps[startIndex..<endIndex])
+            let allSnapshot = apps
+
+            let batchResults = await Task.detached(priority: .utility) { () -> [(appID: String, items: [LeftoverItem], exactHighLeftoverBytes: Int64, leftoverCount: Int)] in
+                await withTaskGroup(
+                    of: (String, [LeftoverItem], Int64, Int).self,
+                    returning: [(String, [LeftoverItem], Int64, Int)].self
+                ) { group in
+                    for app in batch {
+                        group.addTask {
+                            let fullItems = LeftoverScanner.scanLeftovers(
+                                for: app,
+                                includeAppBundleItself: true,
+                                otherInstalledApps: allSnapshot
+                            )
+                            let associatedOnly = fullItems.filter { $0.category != .appBundle }
+                            let confidentBytes = associatedOnly
+                                .filter { $0.confidence == .exact || $0.confidence == .high }
+                                .reduce(Int64(0)) { $0 + $1.sizeBytes }
+                            return (app.id, fullItems, confidentBytes, associatedOnly.count)
+                        }
+                    }
+
+                    var collected: [(String, [LeftoverItem], Int64, Int)] = []
+                    for await res in group {
+                        collected.append(res)
+                    }
+                    return collected
+                }
+            }.value
+
+            guard appScanGeneration == generation else {
+                isCalculatingCombinedSizes = false
+                return
+            }
+
+            for entry in batchResults {
+                cachedLeftoversByAppID[entry.appID] = entry.items
+                if let idx = installedApps.firstIndex(where: { $0.id == entry.appID }) {
+                    installedApps[idx].leftoverSizeBytes = entry.exactHighLeftoverBytes
+                    installedApps[idx].leftoverItemCount = entry.leftoverCount
+                }
+                if selectedAppID == entry.appID && currentAppLeftovers.isEmpty {
+                    currentAppLeftovers = entry.items
+                }
+            }
+            combinedSizeCalculatedCount += batchResults.count
+            startIndex = endIndex
+        }
+
+        isCalculatingCombinedSizes = false
+    }
+
+    func selectApp(_ app: InstalledApp) {
+        guard selectedAppID != app.id else { return }
+        selectedAppID = app.id
+        if let cached = cachedLeftoversByAppID[app.id] {
+            currentAppLeftovers = cached
+            isScanningLeftovers = false
+            return
+        }
+        Task {
+            await scanLeftoversForSelectedApp()
+        }
+    }
+
+    func scanLeftoversForSelectedApp() async {
+        guard let app = selectedApp else {
+            currentAppLeftovers = []
+            return
+        }
+        if let cached = cachedLeftoversByAppID[app.id] {
+            currentAppLeftovers = cached
+            return
+        }
+
+        isScanningLeftovers = true
+        let allAppsSnapshot = installedApps
+        let targetID = app.id
+        let items = await Task.detached(priority: .userInitiated) {
+            LeftoverScanner.scanLeftovers(
+                for: app,
+                includeAppBundleItself: true,
+                otherInstalledApps: allAppsSnapshot
+            )
+        }.value
+
+        cachedLeftoversByAppID[targetID] = items
+        if let idx = installedApps.firstIndex(where: { $0.id == targetID }) {
+            let assoc = items.filter { $0.category != .appBundle }
+            installedApps[idx].leftoverSizeBytes = assoc
+                .filter { $0.confidence == .exact || $0.confidence == .high }
+                .reduce(Int64(0)) { $0 + $1.sizeBytes }
+            installedApps[idx].leftoverItemCount = assoc.count
+        }
+
+        if selectedAppID == targetID {
+            currentAppLeftovers = items
+        }
+        isScanningLeftovers = false
+    }
+
+    func toggleLeftoverSelection(itemID: String) {
+        guard let idx = currentAppLeftovers.firstIndex(where: { $0.id == itemID }) else { return }
+        currentAppLeftovers[idx].isSelected.toggle()
+        if let appID = selectedAppID {
+            cachedLeftoversByAppID[appID] = currentAppLeftovers
+        }
+    }
+
+    func setAllLeftoversSelection(_ selected: Bool, onlyExactAndHigh: Bool = false) {
+        for idx in currentAppLeftovers.indices {
+            if onlyExactAndHigh {
+                let conf = currentAppLeftovers[idx].confidence
+                currentAppLeftovers[idx].isSelected = (conf == .exact || conf == .high)
+            } else {
+                currentAppLeftovers[idx].isSelected = selected
+            }
+        }
+        if let appID = selectedAppID {
+            cachedLeftoversByAppID[appID] = currentAppLeftovers
+        }
+    }
+
+    func executeAppUninstall() async {
+        guard let app = selectedApp else { return }
+        let selectedItems = currentAppLeftovers.filter(\.isSelected)
+        guard !selectedItems.isEmpty else { return }
+
+        isExecutingCleanup = true
+        await CleanerService.terminateRunningAppIfNeeded(app)
+
+        let appName = app.displayName
+        let bundleID = app.bundleIdentifier
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveItemsToTrash(
+                items: selectedItems,
+                targetName: appName,
+                bundleIdentifier: bundleID,
+                operationType: "应用连根卸载"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "「\(appName)」清理完成")
+        await loadInstalledApps()
+    }
+
+    // MARK: - 模块 2A：开发者全局工具与包管理缓存
+
+    var filteredDevCacheItems: [DevCacheItem] {
+        guard let eco = devCacheEcosystemFilter else { return devCacheItems }
+        return devCacheItems.filter { $0.ecosystem == eco }
+    }
+
+    func totalBytes(for ecosystem: DevCacheEcosystem) -> Int64 {
+        devCacheItems
+            .filter { $0.ecosystem == ecosystem }
+            .reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    func runDevCachesScan() async {
+        guard !isScanningDevCaches else { return }
+        isScanningDevCaches = true
+
+        let runningIDs: Set<String> = Set(
+            NSWorkspace.shared.runningApplications
+                .compactMap { $0.bundleIdentifier?.lowercased() }
+        )
+
+        let report = await Task.detached(priority: .userInitiated) {
+            DevCacheScanner.scanAllDeveloperCaches(runningBundleIDs: runningIDs)
+        }.value
+
+        devCacheItems = report.items
+        protectedJetBrainsNotes = report.protectedJetBrainsConfigs
+        hasScannedDevCachesOnce = true
+        isScanningDevCaches = false
+    }
+
+    func toggleDevCacheSelection(id: String) {
+        guard let idx = devCacheItems.firstIndex(where: { $0.id == id }) else { return }
+        devCacheItems[idx].isSelected.toggle()
+    }
+
+    func selectSafeDevCachesOnly() {
+        for idx in devCacheItems.indices {
+            let item = devCacheItems[idx]
+            devCacheItems[idx].isSelected = (item.safetyTier == .safeReclaim && !item.isHostToolRunning)
+        }
+    }
+
+    func deselectAllDevCaches() {
+        for idx in devCacheItems.indices {
+            devCacheItems[idx].isSelected = false
+        }
+    }
+
+    func executeSelectedDevCachesCleanup() async {
+        let chosen = devCacheItems.filter(\.isSelected)
+        guard !chosen.isEmpty else { return }
+
+        let mappedItems: [LeftoverItem] = chosen.map { devItem in
+            LeftoverItem(
+                id: devItem.id,
+                url: devItem.url,
+                category: .developerCache,
+                confidence: devItem.safetyTier == .safeReclaim ? .exact : .high,
+                matchReason: "\(devItem.ecosystem.rawValue) · \(devItem.title)",
+                sizeBytes: devItem.sizeBytes,
+                requiresAdmin: SafetyGuard.requiresAdminToModify(devItem.url),
+                isSelected: true
+            )
+        }
+
+        isExecutingCleanup = true
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveItemsToTrash(
+                items: mappedItems,
+                targetName: "开发者缓存清理 (\(chosen.count) 项)",
+                bundleIdentifier: nil,
+                operationType: "开发者缓存清理"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "开发者缓存已安全移入废纸篓")
+        await runDevCachesScan()
+    }
+
+    // MARK: - 模块 2B：闲置开发项目构建产物扫描
+
+    private func loadInitialProjectScanRoots() {
+        if let saved = UserDefaults.standard.stringArray(forKey: Self.savedProjectRootsKey), !saved.isEmpty {
+            let valid = saved
+                .map { URL(fileURLWithPath: $0).standardizedFileURL }
+                .filter { FileManager.default.fileExists(atPath: $0.path) }
+            if !valid.isEmpty {
+                projectScanRoots = valid
+                return
+            }
+        }
+        projectScanRoots = ProjectArtifactScanner.defaultDetectedWorkspaceDirectories()
+        persistProjectScanRoots()
+    }
+
+    private func persistProjectScanRoots() {
+        let paths = projectScanRoots.map(\.path)
+        UserDefaults.standard.set(paths, forKey: Self.savedProjectRootsKey)
+    }
+
+    func addWorkspaceFolderViaPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "选择要扫描闲置构建产物的代码工作区根目录"
+        panel.prompt = "添加工作区目录"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = false
+
+        if panel.runModal() == .OK {
+            var added = false
+            var rejectedReasons: [String] = []
+            for url in panel.urls {
+                let std = url.standardizedFileURL
+                if let rejectReason = ProjectArtifactScanner.validateSafeWorkspaceRoot(std) {
+                    rejectedReasons.append("\(std.path)：\(rejectReason)")
+                    continue
+                }
+                if !projectScanRoots.contains(where: { $0.standardizedFileURL.path == std.path }) {
+                    projectScanRoots.append(std)
+                    added = true
+                }
+            }
+            if !rejectedReasons.isEmpty {
+                statusBanner = StatusBanner(
+                    isWarning: true,
+                    title: "已自动拦截越界的扫描根目录",
+                    detail: rejectedReasons.first ?? ""
+                )
+            }
+            if added {
+                persistProjectScanRoots()
+                Task { await runProjectArtifactsScan() }
+            }
+        }
+    }
+
+    func removeWorkspaceFolder(_ url: URL) {
+        projectScanRoots.removeAll { $0.standardizedFileURL.path == url.standardizedFileURL.path }
+        persistProjectScanRoots()
+        Task { await runProjectArtifactsScan() }
+    }
+
+    var filteredProjectArtifactGroups: [ProjectArtifactGroup] {
+        let q = projectSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return projectArtifactGroups.compactMap { group in
+            var filteredItems = group.items
+            if let kindFilter = projectArtifactKindFilter {
+                filteredItems = filteredItems.filter { $0.kind == kindFilter }
+            }
+            if !q.isEmpty {
+                let groupMatches = group.projectName.lowercased().contains(q)
+                    || group.projectRootURL.path.lowercased().contains(q)
+                if !groupMatches {
+                    filteredItems = filteredItems.filter { $0.relativePath.lowercased().contains(q) }
+                }
+            }
+            guard !filteredItems.isEmpty else { return nil }
+            var copy = group
+            copy.items = filteredItems
+            return copy
+        }
+    }
+
+    func totalProjectArtifactBytes(for kind: ProjectArtifactKind) -> Int64 {
+        projectArtifactGroups
+            .flatMap(\.items)
+            .filter { $0.kind == kind }
+            .reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    func runProjectArtifactsScan() async {
+        guard !isScanningProjectArtifacts else { return }
+        isScanningProjectArtifacts = true
+        let rootsSnapshot = projectScanRoots
+        let minDays = staleDaysThreshold.rawValue
+
+        let scanned = await Task.detached(priority: .userInitiated) {
+            ProjectArtifactScanner.scanWorkspaces(roots: rootsSnapshot, minimumIdleDays: minDays)
+        }.value
+
+        projectArtifactGroups = scanned
+        hasScannedProjectArtifactsOnce = true
+        isScanningProjectArtifacts = false
+    }
+
+    func toggleProjectArtifactItem(groupID: String, itemID: String) {
+        guard let gIdx = projectArtifactGroups.firstIndex(where: { $0.id == groupID }),
+              let iIdx = projectArtifactGroups[gIdx].items.firstIndex(where: { $0.id == itemID }) else { return }
+        projectArtifactGroups[gIdx].items[iIdx].isSelected.toggle()
+    }
+
+    func setProjectGroupSelection(groupID: String, selected: Bool) {
+        guard let gIdx = projectArtifactGroups.firstIndex(where: { $0.id == groupID }) else { return }
+        for iIdx in projectArtifactGroups[gIdx].items.indices {
+            projectArtifactGroups[gIdx].items[iIdx].isSelected = selected
+        }
+    }
+
+    func selectIdleProjectsOnly() {
+        let effectiveDays = max(staleDaysThreshold.rawValue, 30)
+        for gIdx in projectArtifactGroups.indices {
+            let grp = projectArtifactGroups[gIdx]
+            let shouldSelect = !grp.isSelfCleanerRepo && grp.idleDays >= effectiveDays
+            for iIdx in projectArtifactGroups[gIdx].items.indices {
+                projectArtifactGroups[gIdx].items[iIdx].isSelected = shouldSelect
+            }
+        }
+    }
+
+    func deselectAllProjectArtifacts() {
+        for gIdx in projectArtifactGroups.indices {
+            for iIdx in projectArtifactGroups[gIdx].items.indices {
+                projectArtifactGroups[gIdx].items[iIdx].isSelected = false
+            }
+        }
+    }
+
+    func executeSelectedProjectArtifactsCleanup() async {
+        let chosen = projectArtifactGroups.flatMap(\.items).filter(\.isSelected)
+        guard !chosen.isEmpty else { return }
+
+        let mapped: [LeftoverItem] = chosen.map { art in
+            LeftoverItem(
+                id: art.id,
+                url: art.url,
+                category: .projectBuildArtifact,
+                confidence: .exact,
+                matchReason: "\(art.kind.rawValue) · \(art.markerProof)",
+                sizeBytes: art.sizeBytes,
+                requiresAdmin: SafetyGuard.requiresAdminToModify(art.url),
+                isSelected: true
+            )
+        }
+
+        isExecutingCleanup = true
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveItemsToTrash(
+                items: mapped,
+                targetName: "闲置项目构建产物瘦身 (\(chosen.count) 个目录)",
+                bundleIdentifier: nil,
+                operationType: "闲置项目产物清理"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "闲置项目构建产物已安全移入废纸篓")
+        await runProjectArtifactsScan()
+    }
+
+    // MARK: - 模块 2C：iOS Simulator 闲置模拟器与 Docker 磁盘引导
+
+    func runSimulatorsAndDockerScan() async {
+        guard !isScanningSimDocker else { return }
+        isScanningSimDocker = true
+        let snap = await Task.detached(priority: .userInitiated) {
+            SimulatorAndDockerInspector.inspectAll()
+        }.value
+        simDockerSnapshot = snap
+        isScanningSimDocker = false
+    }
+
+    func toggleSimulatorSelection(udid: String) {
+        guard var snap = simDockerSnapshot,
+              let idx = snap.simulators.firstIndex(where: { $0.udid == udid }),
+              !snap.simulators[idx].isBooted else { return }
+        snap.simulators[idx].isSelected.toggle()
+        simDockerSnapshot = snap
+    }
+
+    func toggleSimulatorDyldCacheSelection() {
+        guard var snap = simDockerSnapshot else { return }
+        if snap.simulators.contains(where: \.isBooted) { return }
+        snap.selectSimulatorCaches.toggle()
+        simDockerSnapshot = snap
+    }
+
+    func deleteUnavailableSimulatorsViaSimctl() async {
+        isExecutingCleanup = true
+        let res = await Task.detached(priority: .userInitiated) {
+            SimulatorAndDockerInspector.deleteUnavailableSimulatorsViaCLI()
+        }.value
+        isExecutingCleanup = false
+        statusBanner = StatusBanner(
+            isWarning: !res.succeeded,
+            title: res.succeeded ? "已执行淘汰模拟器清理" : "simctl 调用提示",
+            detail: res.message
+        )
+        await runSimulatorsAndDockerScan()
+    }
+
+    func eraseSingleSimulator(device: SimulatorDeviceEntry) async {
+        guard !device.isBooted else { return }
+        isExecutingCleanup = true
+        let udid = device.udid
+        let name = device.name
+        let res = await Task.detached(priority: .userInitiated) {
+            SimulatorAndDockerInspector.eraseSimulatorDeviceViaCLI(udid: udid)
+        }.value
+        isExecutingCleanup = false
+        statusBanner = StatusBanner(
+            isWarning: !res.succeeded,
+            title: res.succeeded ? "已重置「\(name)」" : "重置模拟器失败",
+            detail: res.message
+        )
+        await runSimulatorsAndDockerScan()
+    }
+
+    func executeSelectedSimulatorsMoveToTrash() async {
+        guard let snap = simDockerSnapshot else { return }
+        var items: [LeftoverItem] = []
+
+        if snap.selectSimulatorCaches, let cacheURL = snap.simulatorCachesURL {
+            items.append(
+                LeftoverItem(
+                    id: cacheURL.standardizedFileURL.path,
+                    url: cacheURL,
+                    category: .simulatorData,
+                    confidence: .exact,
+                    matchReason: "CoreSimulator dyld 共享缓存",
+                    sizeBytes: snap.simulatorCachesBytes,
+                    requiresAdmin: false,
+                    isSelected: true
+                )
+            )
+        }
+
+        for sim in snap.simulators where sim.isSelected && !sim.isBooted {
+            items.append(
+                LeftoverItem(
+                    id: sim.directoryURL.standardizedFileURL.path,
+                    url: sim.directoryURL,
+                    category: .simulatorData,
+                    confidence: .exact,
+                    matchReason: "闲置模拟器 \(sim.name) (\(sim.runtimeDisplayName))",
+                    sizeBytes: sim.sizeBytes,
+                    requiresAdmin: false,
+                    isSelected: true
+                )
+            )
+        }
+
+        guard !items.isEmpty else { return }
+        isExecutingCleanup = true
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveItemsToTrash(
+                items: items,
+                targetName: "iOS 模拟器闲置实例与缓存 (\(items.count) 项)",
+                bundleIdentifier: nil,
+                operationType: "模拟器空间清理"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "模拟器闲置数据已安全移入废纸篓")
+        await runSimulatorsAndDockerScan()
+    }
+
+    func executeSafeDockerPrune() async {
+        guard let bin = simDockerSnapshot?.dockerBinaryPath else { return }
+        isRunningDockerPrune = true
+        let res = await Task.detached(priority: .userInitiated) {
+            SimulatorAndDockerInspector.runSafeDockerDanglingAndBuildCachePrune(dockerBinaryPath: bin)
+        }.value
+        isRunningDockerPrune = false
+        statusBanner = StatusBanner(
+            isWarning: !res.succeeded,
+            title: res.succeeded ? "Docker 安全瘦身已完成" : "Docker 未响应",
+            detail: res.summary
+        )
+        await runSimulatorsAndDockerScan()
+    }
+
+    func copyCommandToClipboard(_ command: String, label: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(command, forType: .string)
+        statusBanner = StatusBanner(
+            isWarning: false,
+            title: "已复制「\(label)」命令到剪贴板",
+            detail: "命令：\(command)（可在终端直接粘贴执行，已排除 --volumes 确保本地数据库卷安全）"
+        )
+    }
+
+    // MARK: - 模块 3：孤儿残留扫描与清理
+
+    var filteredOrphanGroups: [OrphanGroup] {
+        let q = orphanSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return orphanGroups }
+        return orphanGroups.filter { grp in
+            grp.displayTitle.lowercased().contains(q)
+            || grp.identifierHint.lowercased().contains(q)
+            || grp.items.contains(where: { $0.path.lowercased().contains(q) })
+        }
+    }
+
+    func runOrphanScan() async {
+        guard !isScanningOrphans else { return }
+        isScanningOrphans = true
+        let groups = await Task.detached(priority: .userInitiated) {
+            OrphanScanner.scanOrphans()
+        }.value
+        orphanGroups = groups
+        hasScannedOrphansOnce = true
+        isScanningOrphans = false
+    }
+
+    func toggleOrphanItem(groupID: String, itemID: String) {
+        guard let gIdx = orphanGroups.firstIndex(where: { $0.id == groupID }),
+              let iIdx = orphanGroups[gIdx].items.firstIndex(where: { $0.id == itemID }) else { return }
+        orphanGroups[gIdx].items[iIdx].isSelected.toggle()
+    }
+
+    func setOrphanGroupSelection(groupID: String, selected: Bool) {
+        guard let gIdx = orphanGroups.firstIndex(where: { $0.id == groupID }) else { return }
+        for iIdx in orphanGroups[gIdx].items.indices {
+            orphanGroups[gIdx].items[iIdx].isSelected = selected
+        }
+    }
+
+    func executeSelectedOrphansCleanup() async {
+        let selectedItems = orphanGroups.flatMap(\.items).filter(\.isSelected)
+        guard !selectedItems.isEmpty else { return }
+
+        isExecutingCleanup = true
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveItemsToTrash(
+                items: selectedItems,
+                targetName: "孤儿残留批量清理 (\(selectedItems.count) 项)",
+                bundleIdentifier: nil,
+                operationType: "孤儿残留清理"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "孤儿残留清理完成")
+        await runOrphanScan()
+    }
+
+    // MARK: - 模块 4：后台守护进程与安装收据管理
+
+    var filteredServiceEntries: [SystemServiceEntry] {
+        let q = serviceSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return serviceEntries.filter { entry in
+            let modeMatch: Bool = {
+                switch serviceFilter {
+                case .all: return true
+                case .orphanOnly: return entry.isOrphaned
+                case .daemons: return entry.kind == .systemDaemon
+                case .agents: return entry.kind == .userAgent || entry.kind == .systemAgent
+                case .helpers: return entry.kind == .privilegedHelper
+                case .receipts: return entry.kind == .pkgReceipt
+                }
+            }()
+            guard modeMatch else { return false }
+            guard !q.isEmpty else { return true }
+            return entry.label.lowercased().contains(q)
+                || entry.fileURL.path.lowercased().contains(q)
+                || (entry.matchedAppName?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    func runSystemServicesScan() async {
+        guard !isScanningServices else { return }
+        isScanningServices = true
+        if installedApps.isEmpty {
+            installedApps = await Task.detached(priority: .userInitiated) {
+                AppScanner.scanInstalledApps()
+            }.value
+        }
+        let appsSnapshot = installedApps
+        let entries = await Task.detached(priority: .userInitiated) {
+            PkgReceiptInspector.scanSystemServicesAndReceipts(installedApps: appsSnapshot)
+        }.value
+        serviceEntries = entries
+        hasScannedServicesOnce = true
+        isScanningServices = false
+    }
+
+    func toggleServiceEntrySelection(id: String) {
+        guard let idx = serviceEntries.firstIndex(where: { $0.id == id }) else { return }
+        serviceEntries[idx].isSelected.toggle()
+    }
+
+    func selectOnlyBrokenServices() {
+        for idx in serviceEntries.indices {
+            serviceEntries[idx].isSelected = !serviceEntries[idx].executableExists
+        }
+    }
+
+    func executeSelectedServicesCleanup() async {
+        let chosen = serviceEntries.filter(\.isSelected)
+        guard !chosen.isEmpty else { return }
+
+        var leftoverItems: [LeftoverItem] = []
+        for entry in chosen {
+            let category: LeftoverCategory = {
+                switch entry.kind {
+                case .userAgent, .systemAgent: return .launchAgents
+                case .systemDaemon: return .launchDaemons
+                case .privilegedHelper: return .privilegedHelpers
+                case .pkgReceipt: return .pkgReceipts
+                }
+            }()
+
+            leftoverItems.append(
+                LeftoverItem(
+                    id: entry.fileURL.standardizedFileURL.path,
+                    url: entry.fileURL,
+                    category: category,
+                    confidence: entry.isOrphaned ? .high : .exact,
+                    matchReason: entry.kind.rawValue,
+                    sizeBytes: SafetyGuard.calculateSizeBytes(at: entry.fileURL),
+                    requiresAdmin: entry.requiresAdmin,
+                    isSelected: true
+                )
+            )
+            for comp in entry.companionURLs {
+                leftoverItems.append(
+                    LeftoverItem(
+                        id: comp.standardizedFileURL.path,
+                        url: comp,
+                        category: .pkgReceipts,
+                        confidence: .exact,
+                        matchReason: "关联 .bom 收据清单",
+                        sizeBytes: SafetyGuard.calculateSizeBytes(at: comp),
+                        requiresAdmin: true,
+                        isSelected: true
+                    )
+                )
+            }
+        }
+
+        isExecutingCleanup = true
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveItemsToTrash(
+                items: leftoverItems,
+                targetName: "后台服务与收据清理 (\(chosen.count) 项)",
+                bundleIdentifier: nil,
+                operationType: "后台服务与收据清理"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "服务与收据清理完成")
+        await runSystemServicesScan()
+    }
+
+    // MARK: - 模块 5：废纸篓联动清理执行
+
+    func executeTrashEventCleanup(_ event: TrashAppDetectionEvent) async {
+        let selected = event.leftovers.filter(\.isSelected)
+        guard !selected.isEmpty else {
+            trashWatcher.activeAlertEvent = nil
+            return
+        }
+
+        isExecutingCleanup = true
+        let appName = event.trashedApp.displayName
+        let bundleID = event.trashedApp.bundleIdentifier
+
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveItemsToTrash(
+                items: selected,
+                targetName: appName,
+                bundleIdentifier: bundleID,
+                operationType: "废纸篓联动残留清理"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        trashWatcher.activeAlertEvent = nil
+        trashWatcher.recentDetections.removeAll { $0.id == event.id }
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "已清理「\(appName)」的遗留数据")
+    }
+
+    // MARK: - 模块 6：可视化安全边界自检与自定义路径探测器
+
+    func runSafetySelfAudit() async {
+        guard !isRunningSafetyAudit else { return }
+        isRunningSafetyAudit = true
+        let report = await Task.detached(priority: .userInitiated) {
+            SelfTestRunner.runAuditSuite()
+        }.value
+        safetyAuditReport = report
+        isRunningSafetyAudit = false
+    }
+
+    func evaluateCustomProbePath() {
+        let trimmed = customAuditProbePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            customAuditProbeResult = nil
+            return
+        }
+        let expanded = NSString(string: trimmed).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded)
+        if let reason = SafetyGuard.rejectionReason(for: url) {
+            customAuditProbeResult = CustomAuditProbeOutcome(
+                isBlocked: true,
+                detail: "\(expanded) → \(reason)"
+            )
+        } else {
+            customAuditProbeResult = CustomAuditProbeOutcome(
+                isBlocked: false,
+                detail: "\(expanded) → 通过正向作用域白名单与黑名单双重校验"
+            )
+        }
+    }
+
+    func pickCustomProbePathViaPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "选择任意文件或文件夹测试 SafetyGuard 防越界判定（纯只读不修改）"
+        panel.prompt = "测试此路径"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+
+        if panel.runModal() == .OK, let url = panel.url {
+            customAuditProbePath = url.path
+            evaluateCustomProbePath()
+        }
+    }
+
+    // MARK: - 通用结果横幅提示
+
+    private func presentCleanupOutcome(_ outcome: CleanupExecutionResult, titlePrefix: String) {
+        if outcome.failedItems.isEmpty {
+            statusBanner = StatusBanner(
+                isWarning: false,
+                title: titlePrefix,
+                detail: "已将 \(outcome.succeededCount) 项安全移入废纸篓，释放 \(ByteFormatter.string(from: outcome.freedBytes)) 空间（可随时在废纸篓还原）。"
+            )
+        } else {
+            let firstErr = outcome.failedItems.first?.reason ?? "部分项目未授权"
+            statusBanner = StatusBanner(
+                isWarning: true,
+                title: "\(titlePrefix)（成功 \(outcome.succeededCount) 项，跳过 \(outcome.failedItems.count) 项）",
+                detail: "释放 \(ByteFormatter.string(from: outcome.freedBytes))；原因提示：\(firstErr)"
+            )
+        }
+    }
+}

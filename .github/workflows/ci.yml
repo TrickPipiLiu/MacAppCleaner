@@ -1,0 +1,50 @@
+name: Build & Safety Audit CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-audit:
+    name: Build Release & Run 53 Safety Checks
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build MacAppCleaner.app & execute safety self-tests
+        run: |
+          chmod +x scripts/build_app.sh scripts/build_dmg.sh
+          ./scripts/build_app.sh
+          codesign --verify --deep --strict dist/MacAppCleaner.app
+
+      - name: Package DMG with Applications symlink on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          STAGE_DMG_DIR="$(mktemp -d)"
+          ditto dist/MacAppCleaner.app "$STAGE_DMG_DIR/MacAppCleaner.app"
+          ln -s /Applications "$STAGE_DMG_DIR/Applications"
+          hdiutil create \
+            -volname "MacAppCleaner" \
+            -srcfolder "$STAGE_DMG_DIR" \
+            -ov \
+            -format UDZO \
+            -imagekey zlib-level=9 \
+            dist/MacAppCleaner.dmg
+          codesign --force --sign - dist/MacAppCleaner.dmg
+          shasum -a 256 dist/MacAppCleaner.dmg > dist/MacAppCleaner.dmg.sha256
+
+      - name: Upload GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/MacAppCleaner.dmg
+            dist/MacAppCleaner.dmg.sha256

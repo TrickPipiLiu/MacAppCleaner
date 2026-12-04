@@ -1,0 +1,30 @@
+# macOS system files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Swift Package Manager & Build Artifacts
+.build/
+.swiftpm/
+Packages/
+Package.resolved
+
+# Local Packaged Deliverables (upload to GitHub Releases instead)
+dist/
+*.app
+*.dmg
+*.icns
+
+# Xcode / IDE files
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+.idea/
+.vscode/
+
+# Temporary files
+*.swp
+*~
+*.tmp
