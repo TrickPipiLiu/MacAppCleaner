@@ -1,0 +1,21 @@
+version: 2
+
+updates:
+  # Keep the GitHub Actions used by .github/workflows/*.yml current, so runtime
+  # deprecations (e.g. the Node.js 20 -> 24 migration) surface as PRs instead of
+  # CI annotations.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
