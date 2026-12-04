@@ -74,6 +74,12 @@ struct AppUninstallerView: View {
             HStack(spacing: 0) {
                 // 左分栏：已安装第三方应用卡片列表（直接读取 O(1) 预排序数组，零帧内重排）
                 VStack(spacing: 0) {
+                    AppSourceFilterBar(
+                        selection: $viewModel.appSourceFilter,
+                        externalCount: viewModel.externalAppsCount,
+                        appStoreCount: viewModel.appStoreAppsCount
+                    )
+
                     if viewModel.isScanningApps {
                         VStack(spacing: 14) {
                             ProgressView()
@@ -156,17 +162,19 @@ struct AppUninstallerView: View {
                                     .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
 
                                 VStack(alignment: .leading, spacing: 5) {
-                                    HStack(spacing: 8) {
+                                    HStack(spacing: 7) {
                                         Text(app.displayName)
                                             .font(.system(size: 19, weight: .bold, design: .rounded))
                                             .foregroundStyle(AppTheme.textPrimary)
                                             .lineLimit(1)
 
-                                        StatusTagPill(text: "v\(app.version)", tone: .accent)
+                                        StatusTagPill(
+                                            text: app.sourceSigningSummary,
+                                            icon: app.installSource.icon,
+                                            tone: app.installSource == .appStore ? .ocean : .emerald
+                                        )
 
-                                        if let tid = app.teamIdentifier, !tid.isEmpty {
-                                            StatusTagPill(text: "Team \(tid)", icon: "checkmark.seal.fill", tone: .emerald)
-                                        }
+                                        StatusTagPill(text: "v\(app.version)", tone: .slate)
                                     }
 
                                     Text(app.bundleIdentifier.isEmpty ? "无 Bundle Identifier" : app.bundleIdentifier)
@@ -380,11 +388,13 @@ private struct AppListRowCard: View {
                     .frame(width: 38, height: 38)
 
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Text(app.displayName)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(isSelected ? AppTheme.brand : AppTheme.textPrimary)
                             .lineLimit(1)
+
+                        AppSourceMiniBadge(source: app.installSource)
 
                         Spacer(minLength: 4)
 
@@ -444,6 +454,91 @@ private struct AppListRowCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// 应用列表单行紧凑来源徽章（清晰区分 App Store 与外部安装）
+private struct AppSourceMiniBadge: View {
+    let source: AppInstallSource
+
+    var body: some View {
+        let isMAS = (source == .appStore)
+        let fg = isMAS ? AppTheme.brandSecondary : AppTheme.textSecondary
+        let bg = isMAS ? AppTheme.brandSecondary.opacity(0.12) : AppTheme.subtleFill
+
+        HStack(spacing: 3) {
+            Image(systemName: source.icon)
+                .font(.system(size: 8.5, weight: .bold))
+            Text(source.badgeText)
+                .font(.system(size: 9.5, weight: .semibold))
+        }
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 2)
+        .foregroundStyle(fg)
+        .background(bg)
+        .clipShape(Capsule())
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// 左栏顶部安装来源快捷筛选条
+private struct AppSourceFilterBar: View {
+    @Binding var selection: AppSourceFilter
+    let externalCount: Int
+    let appStoreCount: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(AppSourceFilter.allCases) { mode in
+                let isSelected = (selection == mode)
+                let count: Int = {
+                    switch mode {
+                    case .all: return externalCount + appStoreCount
+                    case .external: return externalCount
+                    case .appStore: return appStoreCount
+                    }
+                }()
+
+                Button {
+                    selection = mode
+                } label: {
+                    HStack(spacing: 4) {
+                        if mode == .appStore {
+                            Image(systemName: "bag.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        } else if mode == .external {
+                            Image(systemName: "arrow.down.app.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        Text("\(mode.rawValue) \(count)")
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 25)
+                    .foregroundStyle(isSelected ? AppTheme.brand : AppTheme.textSecondary)
+                    .background {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .fill(AppTheme.cardSurface)
+                                .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .strokeBorder(AppTheme.borderSubtle, lineWidth: 1)
+                                }
+                        }
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(AppTheme.subtleFill)
+        .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 2)
     }
 }
 

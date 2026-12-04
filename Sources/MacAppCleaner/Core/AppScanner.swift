@@ -156,6 +156,7 @@ enum AppScanner {
         // 若已被判定为 Apple 原生系统签名应用且无需纳入第三方卸载列表，无需浪费 I/O 遍历整个包大小
         let sizeBytes: Int64 = isAppleProtected ? 0 : SafetyGuard.calculateSizeBytes(at: bundleURL)
         let modDate = (try? bundleURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        let hasMASReceipt = fm.fileExists(atPath: bundleURL.appendingPathComponent("Contents/_MASReceipt/receipt").path)
 
         workspaceIconLock.lock()
         let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
@@ -176,7 +177,8 @@ enum AppScanner {
             signingAuthority: signInfo.authorityName,
             isAppleProtected: isAppleProtected,
             isInTrash: isInTrash,
-            icon: icon
+            icon: icon,
+            hasAppStoreReceipt: hasMASReceipt
         )
     }
 

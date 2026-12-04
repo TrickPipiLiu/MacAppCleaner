@@ -90,6 +90,8 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var displayedCombinedBytes: Int64 = 0
     @Published private(set) var displayedLeftoverBytes: Int64 = 0
     @Published private(set) var displayedMaxAppBytes: Int64 = 1
+    @Published private(set) var externalAppsCount: Int = 0
+    @Published private(set) var appStoreAppsCount: Int = 0
 
     @Published var isScanningApps: Bool = false
     @Published var isCalculatingCombinedSizes: Bool = false
@@ -101,6 +103,23 @@ final class AppViewModel: ObservableObject {
         didSet {
             if oldValue != appSearchQuery {
                 rebuildDisplayedApps()
+            }
+        }
+    }
+    @Published var appSourceFilter: AppSourceFilter = .all {
+        didSet {
+            if oldValue != appSourceFilter {
+                rebuildDisplayedApps()
+                if let curID = selectedAppID, !displayedApps.contains(where: { $0.id == curID }) {
+                    if let first = displayedApps.first {
+                        selectApp(first)
+                    } else {
+                        selectedAppID = nil
+                        currentAppLeftovers = []
+                    }
+                } else if selectedAppID == nil, let first = displayedApps.first {
+                    selectApp(first)
+                }
             }
         }
     }
@@ -261,12 +280,35 @@ final class AppViewModel: ObservableObject {
 
     private func rebuildDisplayedApps() {
         let q = appSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base = q.isEmpty ? installedApps : installedApps.filter {
+        let searchMatched = q.isEmpty ? installedApps : installedApps.filter {
             $0.displayName.lowercased().contains(q)
             || $0.name.lowercased().contains(q)
             || $0.bundleIdentifier.lowercased().contains(q)
         }
-        let sorted = InstalledApp.sortApps(base, by: appSortOrder)
+
+        var extCount = 0
+        var masCount = 0
+        for app in searchMatched {
+            if app.installSource == .appStore {
+                masCount += 1
+            } else {
+                extCount += 1
+            }
+        }
+        externalAppsCount = extCount
+        appStoreAppsCount = masCount
+
+        let sourceFiltered: [InstalledApp] = {
+            switch appSourceFilter {
+            case .all:
+                return searchMatched
+            case .external:
+                return searchMatched.filter { $0.installSource == .external }
+            case .appStore:
+                return searchMatched.filter { $0.installSource == .appStore }
+            }
+        }()
+        let sorted = InstalledApp.sortApps(sourceFiltered, by: appSortOrder)
 
         var totalCombined: Int64 = 0
         var totalLeftover: Int64 = 0

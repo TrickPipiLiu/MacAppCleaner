@@ -489,6 +489,44 @@ struct DevCacheItem: Identifiable, Hashable {
     var path: String { url.path }
 }
 
+/// 应用安装来源归类（区分 Mac App Store 官方商店与外部渠道独立安装）
+enum AppInstallSource: String, CaseIterable, Identifiable {
+    case appStore = "App Store"
+    case external = "外部安装"
+
+    var id: String { rawValue }
+
+    var badgeText: String {
+        switch self {
+        case .appStore: return "App Store"
+        case .external: return "外部"
+        }
+    }
+
+    var fullLabel: String {
+        switch self {
+        case .appStore: return "App Store 商店"
+        case .external: return "外部渠道安装"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .appStore: return "bag.fill"
+        case .external: return "arrow.down.app.fill"
+        }
+    }
+}
+
+/// 应用卸载列表来源筛选模式
+enum AppSourceFilter: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case external = "外部安装"
+    case appStore = "App Store"
+
+    var id: String { rawValue }
+}
+
 /// 已安装（或废纸篓内待清理）的应用模型
 struct InstalledApp: Identifiable, Hashable {
     let id: String
@@ -509,9 +547,41 @@ struct InstalledApp: Identifiable, Hashable {
     /// 后台预计算的精确/高置信关联残留体积（不含 .app 本体，避免重复统计）
     var leftoverSizeBytes: Int64? = nil
     var leftoverItemCount: Int? = nil
+    /// 是否包含 Contents/_MASReceipt/receipt 商店收据文件
+    var hasAppStoreReceipt: Bool = false
 
     var displayName: String {
         localizedName.isEmpty ? name : localizedName
+    }
+
+    /// 判定该应用来自 Mac App Store 还是外部下载安装（DMG / PKG / Homebrew / 官网）
+    var installSource: AppInstallSource {
+        if hasAppStoreReceipt {
+            return .appStore
+        }
+        if let auth = signingAuthority, auth == "Apple Mac OS Application Signing" {
+            return .appStore
+        }
+        if SafetyGuard.isRemovableAppleAppIdentifier(bundleIdentifier) {
+            return .appStore
+        }
+        return .external
+    }
+
+    /// 详情页展示的签名与来源补充说明
+    var sourceSigningSummary: String {
+        switch installSource {
+        case .appStore:
+            return "Mac App Store 官方下载"
+        case .external:
+            if let auth = signingAuthority, auth.hasPrefix("Developer ID Application") {
+                return "外部安装 · Apple 公证开发者"
+            } else if let tid = teamIdentifier, !tid.isEmpty {
+                return "外部安装 · 开发者签名 (\(tid))"
+            } else {
+                return "外部安装 · 开源 / 本地签名"
+            }
+        }
     }
 
     /// 「应用本体 + 关联残留」合并总占用体积

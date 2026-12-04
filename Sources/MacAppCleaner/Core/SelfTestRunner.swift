@@ -823,16 +823,51 @@ enum SelfTestRunner {
             && SafetyGuard.isAppleProtectedIdentifier("com.apple.finder")
             && (SafetyGuard.rejectionReason(for: URL(fileURLWithPath: "\(home)/Library/Preferences/com.apple.finder.plist"), homeDir: home) != nil)
 
-        let ok = masThirdPartyVisible && removableAppleVisible && coreSystemStillLocked
+        let dummyIcon = NSImage(size: NSSize(width: 16, height: 16))
+        let sampleMASApp = InstalledApp(
+            id: "/Applications/WeChat.app",
+            name: "WeChat",
+            localizedName: "微信",
+            bundleIdentifier: "com.tencent.xinWeChat",
+            version: "3.8",
+            executableName: "WeChat",
+            bundleURL: URL(fileURLWithPath: "/Applications/WeChat.app"),
+            bundleSizeBytes: 100,
+            lastModified: nil,
+            teamIdentifier: "5A4RE8SF68",
+            signingAuthority: "Apple Mac OS Application Signing",
+            isAppleProtected: false,
+            isInTrash: false,
+            icon: dummyIcon
+        )
+        let sampleExternalApp = InstalledApp(
+            id: "/Applications/Google Chrome.app",
+            name: "Google Chrome",
+            localizedName: "Google Chrome",
+            bundleIdentifier: "com.google.Chrome",
+            version: "130.0",
+            executableName: "Google Chrome",
+            bundleURL: URL(fileURLWithPath: "/Applications/Google Chrome.app"),
+            bundleSizeBytes: 100,
+            lastModified: nil,
+            teamIdentifier: "EQHXZ8M8AV",
+            signingAuthority: "Developer ID Application: Google LLC",
+            isAppleProtected: false,
+            isInTrash: false,
+            icon: dummyIcon
+        )
+        let sourceClassifyOK = (sampleMASApp.installSource == .appStore) && (sampleExternalApp.installSource == .external)
+
+        let ok = masThirdPartyVisible && removableAppleVisible && coreSystemStillLocked && sourceClassifyOK
         entries.append(
             SafetyCheckEntry(
                 domain: .dynamicFixtures,
-                title: "Mac App Store 商店应用（微信/钉钉/WPS/库乐队）防漏扫与 SIP 核心应用隔离校验",
-                targetDescription: "Apple Mac OS Application Signing 正常列出 vs Software Signing 严密保护",
-                expectedOutcome: "商店应用完整加载，核心系统组件零放行",
+                title: "Mac App Store 商店应用防漏扫、安装来源（App Store / 外部）精准归类与 SIP 隔离校验",
+                targetDescription: "Apple Mac OS Application Signing / _MASReceipt 识别 vs 外部 Developer ID 归类",
+                expectedOutcome: "商店与外部来源标记准确，核心系统组件零放行",
                 actualDetail: ok
-                    ? "精准区分 App Store 商店分发证书与 SIP 系统签名，完整加载所有商店应用且死守核心系统禁区"
-                    : "商店应用识别或核心系统保护断言异常",
+                    ? "精准区分 App Store 官方商店与外部渠道来源标签，完整加载商店应用且死守核心系统禁区"
+                    : "商店应用来源标记或核心系统保护断言异常",
                 passed: ok
             )
         )
