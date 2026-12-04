@@ -423,7 +423,56 @@ struct ProportionalVolumeBar: View {
     }
 }
 
-// MARK: - 统一 84pt 像素级水平对齐页面顶部标题栏（与左侧边栏顶部分割线严格同高对齐！）
+// MARK: - 顶栏交互控件矩形注册表（供窗口级 NSEvent 监听器精确放行右上角按钮、菜单与搜索框）
+
+final class TitleBarInteractiveRegistry {
+    static let shared = TitleBarInteractiveRegistry()
+    private let views = NSHashTable<NSView>.weakObjects()
+
+    private init() {}
+
+    func register(_ view: NSView) {
+        views.add(view)
+    }
+
+    func unregister(_ view: NSView) {
+        views.remove(view)
+    }
+
+    func contains(windowPoint: NSPoint, in window: NSWindow) -> Bool {
+        for view in views.allObjects {
+            guard view.window === window, !view.isHiddenOrHasHiddenAncestor else { continue }
+            let rectInWindow = view.convert(view.bounds, to: nil)
+            if rectInWindow.width > 2,
+               rectInWindow.height > 2,
+               rectInWindow.insetBy(dx: -4, dy: -4).contains(windowPoint) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+struct TitleBarInteractiveRegionProbe: NSViewRepresentable {
+    func makeNSView(context: Context) -> TitleBarExcludeProbeNSView {
+        TitleBarExcludeProbeNSView()
+    }
+
+    func updateNSView(_ nsView: TitleBarExcludeProbeNSView, context: Context) {}
+}
+
+final class TitleBarExcludeProbeNSView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            TitleBarInteractiveRegistry.shared.register(self)
+        } else {
+            TitleBarInteractiveRegistry.shared.unregister(self)
+        }
+    }
+}
 
 struct PageHeroHeader<TrailingContent: View>: View {
     let icon: String
@@ -434,40 +483,43 @@ struct PageHeroHeader<TrailingContent: View>: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(iconTone.softBackground)
-                    .frame(width: 40, height: 40)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(iconTone.borderStroke, lineWidth: 1)
-                    }
+            HStack(alignment: .center, spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(iconTone.softBackground)
+                        .frame(width: 40, height: 40)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(iconTone.borderStroke, lineWidth: 1)
+                        }
 
-                Image(systemName: icon)
-                    .font(.system(size: 17.5, weight: .semibold))
-                    .foregroundStyle(iconTone.foreground)
-            }
+                    Image(systemName: icon)
+                        .font(.system(size: 17.5, weight: .semibold))
+                        .foregroundStyle(iconTone.foreground)
+                }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
-                    .foregroundStyle(AppTheme.textPrimary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
 
-                Text(subtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
             .layoutPriority(1)
 
             Spacer(minLength: 14)
 
             trailing()
+                .background(TitleBarInteractiveRegionProbe())
         }
         .padding(.horizontal, 24)
-        .padding(.top, 16) // 与左侧边栏品牌区处于同一水平视觉中轴线（y ≈ 50pt），预留顶部窗口拖拽区
+        .padding(.top, 16)
         .frame(height: AppTheme.topBarHeight)
         .background(AppTheme.headerFooterSurface)
         .overlay(alignment: .bottom) {

@@ -9,10 +9,19 @@ struct PkgReceiptMetadata {
     let bomURL: URL
 }
 
-/// 解析 /var/db/receipts 安装收据与系统级守护进程关联信息
+/// 解析 /var/db/receipts 安装收据与系统级守护进程关联信息（内置线程安全 .bom 缓存，杜绝重复派生 lsbom 子进程）
 enum PkgReceiptInspector {
 
     static let receiptsDirectory = URL(fileURLWithPath: "/var/db/receipts")
+
+    private struct CachedBomPayload {
+        let modDate: Date?
+        let appBundleLowerNames: Set<String>
+        let safeAuxiliaryURLs: [URL]
+    }
+
+    private static let bomCacheLock = NSLock()
+    private static var bomPayloadCache: [String: CachedBomPayload] = [:]
 
     static func loadAllThirdPartyReceipts() -> [PkgReceiptMetadata] {
         let fm = FileManager.default
@@ -25,6 +34,8 @@ enum PkgReceiptInspector {
         }
 
         var results: [PkgReceiptMetadata] = []
+        results.reserveCapacity(64)
+
         for fileURL in contents where fileURL.pathExtension.lowercased() == "plist" {
             let baseName = fileURL.deletingPathExtension().lastPathComponent
             if SafetyGuard.isAppleProtectedIdentifier(baseName) {
@@ -56,19 +67,21 @@ enum PkgReceiptInspector {
         return results
     }
 
-    /// 查找与目标应用关联的 .pkg 收据及专属组件（识别同厂商多软件套件共享组件并降级为不默认勾选）
+    /// 查找与目标应用关联的 .pkg 收据及专属组件（支持传入预加载的收据快照，避免 80 款应用并发预扫时重复解析数百个 plist）
     static func findAssociatedReceiptItems(
         for app: InstalledApp,
-        otherInstalledApps: [InstalledApp] = []
+        otherInstalledApps: [InstalledApp] = [],
+        preloadedReceipts: [PkgReceiptMetadata]? = nil
     ) -> [LeftoverItem] {
         let bundleIDLower = app.bundleIdentifier.lowercased()
         guard !bundleIDLower.isEmpty, !SafetyGuard.isAppleProtectedIdentifier(bundleIDLower) else {
             return []
         }
 
-        let receipts = loadAllThirdPartyReceipts()
+        let receipts = preloadedReceipts ?? loadAllThirdPartyReceipts()
         let domainParts = bundleIDLower.split(separator: ".").map(String.init)
         let vendorPrefix: String? = domainParts.count >= 2 ? "\(domainParts[0]).\(domainParts[1])." : nil
+        let isSharedGiantVendor: Bool = domainParts.count >= 2 && SafetyGuard.sharedVendorFolderNames.contains(domainParts[1])
 
         let hasSameVendorSiblingInstalled: Bool = {
             guard let vp = vendorPrefix else { return false }
@@ -77,6 +90,8 @@ enum PkgReceiptInspector {
             }
         }()
 
+        let targetAppBundleLower = app.bundleURL.lastPathComponent.lowercased()
+        let fm = FileManager.default
         var items: [LeftoverItem] = []
         var seenPaths = Set<String>()
 
@@ -87,11 +102,24 @@ enum PkgReceiptInspector {
             var bomContainsAppBundle = false
             var bomRelatedPaths: [URL] = []
 
-            if exactMatch || (vendorPrefix != nil && pkgLower.hasPrefix(vendorPrefix!)) {
-                let bomFiles = readBomTopLevelTargets(receipt: receipt, appBundleName: app.bundleURL.lastPathComponent)
-                bomContainsAppBundle = bomFiles.containsAppBundle
+            // 若是 Google / Microsoft / JetBrains 等大厂且包 ID 不匹配当前应用第三段特征，仅在高度相关时才解析缓存的 .bom
+            let worthInspectingBom: Bool = {
+                if exactMatch { return true }
+                guard let vp = vendorPrefix, pkgLower.hasPrefix(vp) else { return false }
+                if isSharedGiantVendor, domainParts.count >= 3 {
+                    let appToken = domainParts[2]
+                    if appToken.count >= 3 && !pkgLower.contains(appToken) && !pkgLower.contains("pkg") && !pkgLower.contains("installer") {
+                        return true // 借助 bomPayloadCache 只会首次调用一次 lsbom，后续全部内存 O(1) 命中！
+                    }
+                }
+                return true
+            }()
+
+            if worthInspectingBom {
+                let bomSummary = cachedBomSummary(for: receipt)
+                bomContainsAppBundle = bomSummary.appBundleLowerNames.contains(targetAppBundleLower)
                 if exactMatch || bomContainsAppBundle {
-                    bomRelatedPaths = bomFiles.safeAuxiliaryPaths
+                    bomRelatedPaths = bomSummary.safeAuxiliaryURLs
                 }
             }
 
@@ -104,12 +132,13 @@ enum PkgReceiptInspector {
                     ? "包含于套件收据 \(receipt.packageIdentifier)，本机仍有同厂商应用在用，默认不勾选"
                     : "安装包 .bom 清单包含 \(app.bundleURL.lastPathComponent)")
 
-            for receiptFile in [receipt.plistURL, receipt.bomURL] where FileManager.default.fileExists(atPath: receiptFile.path) {
+            for receiptFile in [receipt.plistURL, receipt.bomURL] where fm.fileExists(atPath: receiptFile.path) {
+                let std = receiptFile.standardizedFileURL.path
                 guard SafetyGuard.isSafeToTrash(receiptFile),
-                      seenPaths.insert(receiptFile.standardizedFileURL.path).inserted else { continue }
+                      seenPaths.insert(std).inserted else { continue }
                 items.append(
                     LeftoverItem(
-                        id: receiptFile.standardizedFileURL.path,
+                        id: std,
                         url: receiptFile,
                         category: .pkgReceipts,
                         confidence: receiptConfidence,
@@ -121,15 +150,16 @@ enum PkgReceiptInspector {
                 )
             }
 
-            for payloadURL in bomRelatedPaths where FileManager.default.fileExists(atPath: payloadURL.path) {
+            for payloadURL in bomRelatedPaths where fm.fileExists(atPath: payloadURL.path) {
+                let std = payloadURL.standardizedFileURL.path
                 guard SafetyGuard.isSafeToTrash(payloadURL),
-                      seenPaths.insert(payloadURL.standardizedFileURL.path).inserted else { continue }
+                      seenPaths.insert(std).inserted else { continue }
                 let payloadNameLower = payloadURL.lastPathComponent.lowercased()
                 let isExclusivelyAppOwned = payloadNameLower.hasPrefix(bundleIDLower)
                 let payloadConfidence: MatchConfidence = (!hasSameVendorSiblingInstalled || isExclusivelyAppOwned) ? .high : .heuristic
                 items.append(
                     LeftoverItem(
-                        id: payloadURL.standardizedFileURL.path,
+                        id: std,
                         url: payloadURL,
                         category: .pkgInstalledPayload,
                         confidence: payloadConfidence,
@@ -147,17 +177,25 @@ enum PkgReceiptInspector {
         return items
     }
 
-    private static func readBomTopLevelTargets(
-        receipt: PkgReceiptMetadata,
-        appBundleName: String
-    ) -> (containsAppBundle: Bool, safeAuxiliaryPaths: [URL]) {
-        guard FileManager.default.fileExists(atPath: receipt.bomURL.path) else {
-            return (false, [])
+    /// 线程安全的 .bom 清单解析缓存：每个 .bom 文件在整个应用生命周期内最多调用一次 lsbom，后续查询全在内存微秒级完成
+    private static func cachedBomSummary(for receipt: PkgReceiptMetadata) -> CachedBomPayload {
+        let bomPath = receipt.bomURL.standardizedFileURL.path
+        guard FileManager.default.fileExists(atPath: bomPath) else {
+            return CachedBomPayload(modDate: nil, appBundleLowerNames: [], safeAuxiliaryURLs: [])
         }
+
+        let currentMod = (try? receipt.bomURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? nil
+
+        bomCacheLock.lock()
+        if let hit = bomPayloadCache[bomPath], hit.modDate == currentMod {
+            bomCacheLock.unlock()
+            return hit
+        }
+        bomCacheLock.unlock()
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/lsbom")
-        process.arguments = ["-pf", receipt.bomURL.path]
+        process.arguments = ["-pf", bomPath]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -165,18 +203,18 @@ enum PkgReceiptInspector {
         do {
             try process.run()
         } catch {
-            return (false, [])
+            return CachedBomPayload(modDate: currentMod, appBundleLowerNames: [], safeAuxiliaryURLs: [])
         }
 
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0,
               let output = String(data: data, encoding: .utf8) else {
-            return (false, [])
+            return CachedBomPayload(modDate: currentMod, appBundleLowerNames: [], safeAuxiliaryURLs: [])
         }
 
         let prefix = receipt.installPrefixPath == "/" ? "" : receipt.installPrefixPath
-        var containsApp = false
+        var appBundlesLower = Set<String>()
         var auxSet = Set<URL>()
 
         let allowedAuxPrefixes = [
@@ -192,6 +230,7 @@ enum PkgReceiptInspector {
             } else if rel == "." {
                 continue
             }
+
             let fullPath: String
             if prefix.isEmpty {
                 fullPath = "/" + rel
@@ -201,8 +240,11 @@ enum PkgReceiptInspector {
                 fullPath = prefix + "/" + rel
             }
 
-            if fullPath.contains("/\(appBundleName)/") || fullPath.hasSuffix("/\(appBundleName)") {
-                containsApp = true
+            if fullPath.contains(".app") {
+                for comp in fullPath.split(separator: "/") where comp.lowercased().hasSuffix(".app") {
+                    appBundlesLower.insert(comp.lowercased())
+                    break
+                }
             }
 
             for auxPrefix in allowedAuxPrefixes where fullPath.hasPrefix(auxPrefix) {
@@ -216,7 +258,17 @@ enum PkgReceiptInspector {
             }
         }
 
-        return (containsApp, Array(auxSet))
+        let built = CachedBomPayload(
+            modDate: currentMod,
+            appBundleLowerNames: appBundlesLower,
+            safeAuxiliaryURLs: Array(auxSet)
+        )
+
+        bomCacheLock.lock()
+        bomPayloadCache[bomPath] = built
+        bomCacheLock.unlock()
+
+        return built
     }
 
     static func scanSystemServicesAndReceipts(installedApps: [InstalledApp]) -> [SystemServiceEntry] {

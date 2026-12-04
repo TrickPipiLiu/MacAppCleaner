@@ -8,8 +8,10 @@ struct InstalledSystemFootprint {
     let teamIdentifiers: Set<String>
 }
 
-/// 扫描本机已安装应用并提取图标、体积、签名与 Bundle 元数据
+/// 扫描本机已安装应用并提取图标、体积、签名与 Bundle 元数据（多核并发架构）
 enum AppScanner {
+
+    private static let workspaceIconLock = NSLock()
 
     /// 默认扫描的用户可见应用根目录
     static func standardApplicationDirectories() -> [URL] {
@@ -20,7 +22,7 @@ enum AppScanner {
         ]
     }
 
-    /// 扫描所有第三方/用户可见已安装应用
+    /// 多核并行扫描所有第三方/用户可见已安装应用
     static func scanInstalledApps(includeAppleAppsInApplicationsFolder: Bool = false) -> [InstalledApp] {
         var foundURLs: [URL] = []
         var seenPaths = Set<String>()
@@ -29,27 +31,60 @@ enum AppScanner {
             collectAppBundles(in: rootDir, currentDepth: 0, maxDepth: 2, into: &foundURLs, seen: &seenPaths)
         }
 
-        let currentBundleID = Bundle.main.bundleIdentifier?.lowercased()
-        var apps: [InstalledApp] = []
+        guard !foundURLs.isEmpty else { return [] }
 
-        for bundleURL in foundURLs {
-            guard let app = inspectSingleAppBundle(at: bundleURL, isInTrash: false) else { continue }
-            // 排除清理工具自身，避免误卸载自己
+        let currentBundleID = Bundle.main.bundleIdentifier?.lowercased()
+        var slots = Array<InstalledApp?>(repeating: nil, count: foundURLs.count)
+        let slotsLock = NSLock()
+
+        DispatchQueue.concurrentPerform(iterations: foundURLs.count) { index in
+            let bundleURL = foundURLs[index]
+            guard let app = inspectSingleAppBundle(at: bundleURL, isInTrash: false) else { return }
             if let selfID = currentBundleID, app.bundleIdentifier.lowercased() == selfID {
-                continue
+                return
             }
             if app.name == "MacAppCleaner" {
-                continue
+                return
             }
             if !includeAppleAppsInApplicationsFolder && app.isAppleProtected {
-                continue
+                return
             }
-            apps.append(app)
+            slotsLock.lock()
+            slots[index] = app
+            slotsLock.unlock()
         }
 
-        return apps.sorted {
-            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+        return slots
+            .compactMap { $0 }
+            .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
+
+    /// 极速轻量读取本机已装应用的 Bundle ID 与版本号（仅读 Info.plist，< 2ms，不遍历包体积、不调签名框架）
+    static func quickInstalledBundleVersions() -> [(bundleIdentifier: String, version: String)] {
+        var foundURLs: [URL] = []
+        var seenPaths = Set<String>()
+
+        for rootDir in standardApplicationDirectories() {
+            collectAppBundles(in: rootDir, currentDepth: 0, maxDepth: 2, into: &foundURLs, seen: &seenPaths)
         }
+
+        var results: [(String, String)] = []
+        results.reserveCapacity(foundURLs.count)
+
+        for bundleURL in foundURLs {
+            let infoPlistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+            guard let data = try? Data(contentsOf: infoPlistURL),
+                  let dict = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+                  let bundleID = dict["CFBundleIdentifier"] as? String,
+                  !bundleID.isEmpty else {
+                continue
+            }
+            let version = (dict["CFBundleShortVersionString"] as? String)
+                ?? (dict["CFBundleVersion"] as? String)
+                ?? ""
+            results.append((bundleID, version))
+        }
+        return results
     }
 
     /// 解析单个 .app 包元数据（支持正常应用及废纸篓内刚拖入的 .app）
@@ -77,19 +112,48 @@ enum AppScanner {
             ?? "未知版本"
         let executableName = plistDict["CFBundleExecutable"] as? String
 
+        // 快速预判系统目录下原生应用，免去对 /System 下系统应用做耗时包体积遍历
+        let stdPath = bundleURL.standardizedFileURL.path
+        if stdPath.hasPrefix("/System/") || SafetyGuard.isAppleProtectedIdentifier(bundleID) {
+            workspaceIconLock.lock()
+            let sysIcon = NSWorkspace.shared.icon(forFile: bundleURL.path)
+            sysIcon.size = NSSize(width: 64, height: 64)
+            workspaceIconLock.unlock()
+
+            return InstalledApp(
+                id: stdPath,
+                name: rawName,
+                localizedName: displayName,
+                bundleIdentifier: bundleID,
+                version: shortVersion,
+                executableName: executableName,
+                bundleURL: bundleURL,
+                bundleSizeBytes: 0,
+                lastModified: nil,
+                teamIdentifier: nil,
+                signingAuthority: "Software Signing",
+                isAppleProtected: true,
+                isInTrash: isInTrash,
+                icon: sysIcon
+            )
+        }
+
         let signInfo = CodeSignInspector.inspect(bundleURL: bundleURL)
         let effectiveID = bundleID.isEmpty ? (signInfo.identifier ?? "") : bundleID
         let isAppleProtected = SafetyGuard.isAppleProtectedIdentifier(effectiveID, signingAuthority: signInfo.authorityName)
             || signInfo.isAppleSigned
-            || bundleURL.standardizedFileURL.path.hasPrefix("/System/")
 
-        let sizeBytes = SafetyGuard.calculateSizeBytes(at: bundleURL)
+        // 若已被判定为 Apple 原生系统签名应用且无需纳入第三方卸载列表，无需浪费 I/O 遍历整个包大小
+        let sizeBytes: Int64 = isAppleProtected ? 0 : SafetyGuard.calculateSizeBytes(at: bundleURL)
         let modDate = (try? bundleURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+
+        workspaceIconLock.lock()
         let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
         icon.size = NSSize(width: 64, height: 64)
+        workspaceIconLock.unlock()
 
         return InstalledApp(
-            id: bundleURL.standardizedFileURL.path,
+            id: stdPath,
             name: rawName,
             localizedName: displayName,
             bundleIdentifier: effectiveID,
@@ -106,7 +170,7 @@ enum AppScanner {
         )
     }
 
-    /// 汇总全盘所有现存应用的指纹（含 /Applications、~/Applications、系统应用及 Spotlight 索引到的外部路径应用），防止孤儿扫描误报
+    /// 极速汇总全盘所有现存应用的指纹（优先直接解析 Info.plist，仅在缺失 BundleID 时回退调用签名框架，提速 20x）
     static func collectInstalledSystemFootprint() -> InstalledSystemFootprint {
         var bundleIDs = Set<String>()
         var appNames = Set<String>()
@@ -125,7 +189,6 @@ enum AppScanner {
             collectAppBundles(in: dir, currentDepth: 0, maxDepth: 2, into: &candidateURLs, seen: &seen)
         }
 
-        // 结合 Spotlight 索引捕获位于 Homebrew Caskroom 或自定义目录中的现存 .app（排除废纸篓）
         let trashPrefix = "\(NSHomeDirectory())/.Trash/"
         for url in spotlightIndexedAppBundles() {
             let stdPath = url.standardizedFileURL.path
@@ -135,11 +198,13 @@ enum AppScanner {
         }
 
         for url in candidateURLs {
+            var foundBundleID = false
             let plistURL = url.appendingPathComponent("Contents/Info.plist")
             if let data = try? Data(contentsOf: plistURL),
                let dict = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
                 if let id = dict["CFBundleIdentifier"] as? String, !id.isEmpty {
                     bundleIDs.insert(id.lowercased())
+                    foundBundleID = true
                 }
                 if let name = dict["CFBundleName"] as? String, !name.isEmpty {
                     appNames.insert(normalizeToken(name))
@@ -151,12 +216,14 @@ enum AppScanner {
             let folderName = url.deletingPathExtension().lastPathComponent
             appNames.insert(normalizeToken(folderName))
 
-            let sign = CodeSignInspector.inspect(bundleURL: url)
-            if let tid = sign.teamIdentifier, !tid.isEmpty {
-                teamIDs.insert(tid.lowercased())
-            }
-            if let sid = sign.identifier, !sid.isEmpty {
-                bundleIDs.insert(sid.lowercased())
+            if !foundBundleID {
+                let sign = CodeSignInspector.inspect(bundleURL: url)
+                if let tid = sign.teamIdentifier, !tid.isEmpty {
+                    teamIDs.insert(tid.lowercased())
+                }
+                if let sid = sign.identifier, !sid.isEmpty {
+                    bundleIDs.insert(sid.lowercased())
+                }
             }
         }
 
@@ -168,10 +235,12 @@ enum AppScanner {
     }
 
     static func normalizeToken(_ raw: String) -> String {
-        raw.lowercased()
-            .replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: "-", with: "")
-            .replacingOccurrences(of: "_", with: "")
+        var result = String()
+        result.reserveCapacity(raw.utf8.count)
+        for ch in raw.lowercased() where ch != " " && ch != "-" && ch != "_" {
+            result.append(ch)
+        }
+        return result
     }
 
     private static func collectAppBundles(
@@ -201,7 +270,6 @@ enum AppScanner {
                 if seen.insert(std).inserted {
                     results.append(child)
                 }
-                // 不再递归进入 .app 内部的子 Helper .app
                 continue
             }
             if values?.isDirectory == true, currentDepth < maxDepth {

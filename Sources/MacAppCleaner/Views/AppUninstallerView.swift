@@ -16,21 +16,9 @@ struct AppUninstallerView: View {
         viewModel.currentAppLeftovers.contains { $0.isSelected && $0.requiresAdmin }
     }
 
-    private var allFilteredCombinedBytes: Int64 {
-        viewModel.filteredApps.reduce(0) { $0 + $1.combinedTotalBytes }
-    }
-
-    private var allFilteredLeftoverBytes: Int64 {
-        viewModel.filteredApps.reduce(0) { $0 + ($1.leftoverSizeBytes ?? 0) }
-    }
-
-    private var maxCombinedBytesInList: Int64 {
-        viewModel.filteredApps.map(\.combinedTotalBytes).max() ?? 1
-    }
-
     var body: some View {
         VStack(spacing: 0) {
-            // 统一 84pt 顶栏（与左侧边栏顶部分割线 100% 像素级水平贯通）
+            // 统一 84pt 顶栏（与左侧边栏顶部分割线 100% 像素级水平贯通，支持拖拽与双击自动缩放）
             PageHeroHeader(
                 icon: "square.grid.2x2.fill",
                 iconTone: .accent,
@@ -84,18 +72,18 @@ struct AppUninstallerView: View {
 
             // 下方左右双栏无边框精排结构
             HStack(spacing: 0) {
-                // 左分栏：已安装第三方应用卡片列表
+                // 左分栏：已安装第三方应用卡片列表（直接读取 O(1) 预排序数组，零帧内重排）
                 VStack(spacing: 0) {
                     if viewModel.isScanningApps {
                         VStack(spacing: 14) {
                             ProgressView()
                                 .controlSize(.large)
-                            Text("正在扫描本机应用与开发者签名指纹...")
+                            Text("正在多核并发扫描本机应用与开发者签名指纹...")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(AppTheme.textSecondary)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if viewModel.filteredApps.isEmpty {
+                    } else if viewModel.displayedApps.isEmpty {
                         ContentUnavailableView(
                             "未找到匹配的应用",
                             systemImage: "app.dashed",
@@ -104,10 +92,10 @@ struct AppUninstallerView: View {
                     } else {
                         ScrollView {
                             LazyVStack(spacing: 7) {
-                                ForEach(viewModel.filteredApps) { app in
+                                ForEach(viewModel.displayedApps) { app in
                                     AppListRowCard(
                                         app: app,
-                                        maxBytes: maxCombinedBytesInList,
+                                        maxBytes: viewModel.displayedMaxAppBytes,
                                         isSelected: viewModel.selectedAppID == app.id
                                     ) {
                                         viewModel.selectApp(app)
@@ -131,7 +119,7 @@ struct AppUninstallerView: View {
                             Image(systemName: "chart.pie.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(AppTheme.brand)
-                            Text("共 \(viewModel.filteredApps.count) 款 · 总占 \(ByteFormatter.string(from: allFilteredCombinedBytes))（残留 \(ByteFormatter.string(from: allFilteredLeftoverBytes))）")
+                            Text("共 \(viewModel.displayedApps.count) 款 · 总占 \(ByteFormatter.string(from: viewModel.displayedCombinedBytes))（残留 \(ByteFormatter.string(from: viewModel.displayedLeftoverBytes))）")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(AppTheme.textSecondary)
                                 .lineLimit(1)

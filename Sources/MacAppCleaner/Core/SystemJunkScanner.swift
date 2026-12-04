@@ -37,6 +37,15 @@ enum SystemJunkScanner {
         "bravesoftware"
     ]
 
+    private struct PendingJunkSpec {
+        let stdURL: URL
+        let title: String
+        let subtitle: String
+        let kind: SystemJunkKind
+        let tier: SystemJunkSafetyTier
+        let minBytes: Int64
+    }
+
     static func scanAllSystemJunk(
         homeDir: String = NSHomeDirectory(),
         includeSystemDiagnosticReports: Bool = true,
@@ -44,8 +53,9 @@ enum SystemJunkScanner {
         runningAppNames: Set<String>,
         minimumCacheBytes: Int64 = 64 * 1024
     ) -> [SystemJunkItem] {
-        var collected: [SystemJunkItem] = []
+        var pendingSpecs: [PendingJunkSpec] = []
         var seenPaths = Set<String>()
+        let fm = FileManager.default
 
         func appendCandidate(
             url: URL,
@@ -57,28 +67,17 @@ enum SystemJunkScanner {
         ) {
             let std = url.standardizedFileURL
             guard !seenPaths.contains(std.path) else { return }
-            guard FileManager.default.fileExists(atPath: std.path) else { return }
+            guard fm.fileExists(atPath: std.path) else { return }
             guard SafetyGuard.rejectionReason(for: std, homeDir: homeDir) == nil else { return }
-
-            let bytes = SafetyGuard.calculateSizeBytes(at: std)
-            guard bytes >= minBytes else { return }
-
             seenPaths.insert(std.path)
-            let modDate = (try? std.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? nil
-            let needsAdmin = SafetyGuard.requiresAdminToModify(std)
-
-            collected.append(
-                SystemJunkItem(
-                    id: std.path,
+            pendingSpecs.append(
+                PendingJunkSpec(
+                    stdURL: std,
                     title: title,
                     subtitle: subtitle,
                     kind: kind,
-                    safetyTier: tier,
-                    url: std,
-                    sizeBytes: bytes,
-                    lastModified: modDate,
-                    requiresAdmin: needsAdmin,
-                    isSelected: tier == .safeAutoReclaim && !needsAdmin
+                    tier: tier,
+                    minBytes: minBytes
                 )
             )
         }
@@ -123,7 +122,36 @@ enum SystemJunkScanner {
             append: appendCandidate
         )
 
-        return collected.sorted { lhs, rhs in
+        guard !pendingSpecs.isEmpty else { return [] }
+
+        var slots = Array<SystemJunkItem?>(repeating: nil, count: pendingSpecs.count)
+        let slotsLock = NSLock()
+
+        DispatchQueue.concurrentPerform(iterations: pendingSpecs.count) { idx in
+            let spec = pendingSpecs[idx]
+            let bytes = SafetyGuard.calculateSizeBytes(at: spec.stdURL)
+            guard bytes >= spec.minBytes else { return }
+
+            let modDate = (try? spec.stdURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? nil
+            let needsAdmin = SafetyGuard.requiresAdminToModify(spec.stdURL)
+            let item = SystemJunkItem(
+                id: spec.stdURL.path,
+                title: spec.title,
+                subtitle: spec.subtitle,
+                kind: spec.kind,
+                safetyTier: spec.tier,
+                url: spec.stdURL,
+                sizeBytes: bytes,
+                lastModified: modDate,
+                requiresAdmin: needsAdmin,
+                isSelected: spec.tier == .safeAutoReclaim && !needsAdmin
+            )
+            slotsLock.lock()
+            slots[idx] = item
+            slotsLock.unlock()
+        }
+
+        return slots.compactMap { $0 }.sorted { lhs, rhs in
             if lhs.safetyTier != rhs.safetyTier {
                 return lhs.safetyTier < rhs.safetyTier
             }
@@ -162,7 +190,6 @@ enum SystemJunkScanner {
                 continue
             }
 
-            // 对 Google / Microsoft / Mozilla / BraveSoftware 共享父目录展开一层，精准定位具体应用缓存
             if expandableVendorCacheFolders.contains(lower) {
                 guard let subEntries = try? FileManager.default.contentsOfDirectory(
                     at: entry,
@@ -221,7 +248,6 @@ enum SystemJunkScanner {
                 continue
             }
 
-            // 严格只定位沙盒内部的 Data/Library/Caches 纯缓存子目录，绝不扫描 Data/Documents 或 Data/Library/Application Support！
             let sandboxCachesURL = container.appendingPathComponent("Data/Library/Caches")
             if !FileManager.default.fileExists(atPath: sandboxCachesURL.path) || isSymbolicLink(sandboxCachesURL) {
                 continue
@@ -245,11 +271,8 @@ enum SystemJunkScanner {
         minimumBytes: Int64,
         append: (URL, String, String, SystemJunkKind, SystemJunkSafetyTier, Int64) -> Void
     ) {
-        let fm = FileManager.default
-
-        // 3a. 用户级崩溃报告目录 ~/Library/Logs/DiagnosticReports
         let userDiagRoot = URL(fileURLWithPath: "\(homeDir)/Library/Logs/DiagnosticReports")
-        if let diagItems = try? fm.contentsOfDirectory(at: userDiagRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+        if let diagItems = try? FileManager.default.contentsOfDirectory(at: userDiagRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
             let validDiagExtensions: Set<String> = ["ips", "crash", "hang", "spin", "diag", "panic"]
             for fileURL in diagItems where !isSymbolicLink(fileURL) {
                 let lowerName = fileURL.lastPathComponent.lowercased()
@@ -267,10 +290,9 @@ enum SystemJunkScanner {
             }
         }
 
-        // 3b. 系统级第三方崩溃诊断报告 /Library/Logs/DiagnosticReports（仅可选在真实主机巡检启用）
         if includeSystemDiagnosticReports {
             let sysDiagRoot = URL(fileURLWithPath: "/Library/Logs/DiagnosticReports")
-            if let sysDiagItems = try? fm.contentsOfDirectory(at: sysDiagRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            if let sysDiagItems = try? FileManager.default.contentsOfDirectory(at: sysDiagRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
                 let validDiagExtensions: Set<String> = ["ips", "crash", "hang", "spin", "diag"]
                 for fileURL in sysDiagItems where !isSymbolicLink(fileURL) {
                     let lowerName = fileURL.lastPathComponent.lowercased()
@@ -289,9 +311,8 @@ enum SystemJunkScanner {
             }
         }
 
-        // 3c. ~/Library/Logs 下的第三方应用滚动日志目录/文件
         let userLogsRoot = URL(fileURLWithPath: "\(homeDir)/Library/Logs")
-        if let logEntries = try? fm.contentsOfDirectory(at: userLogsRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+        if let logEntries = try? FileManager.default.contentsOfDirectory(at: userLogsRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
             for entry in logEntries where !isSymbolicLink(entry) {
                 let name = entry.lastPathComponent
                 let lower = name.lowercased()
@@ -302,7 +323,7 @@ enum SystemJunkScanner {
                     continue
                 }
                 if expandableVendorCacheFolders.contains(lower) {
-                    if let subLogs = try? fm.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                    if let subLogs = try? FileManager.default.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
                         for sub in subLogs where !isSymbolicLink(sub) {
                             append(
                                 sub,

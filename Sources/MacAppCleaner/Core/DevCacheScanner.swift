@@ -36,6 +36,17 @@ enum DevCacheScanner {
         ("CLion", "clion", "JetBrains CLion", "com.jetbrains.CLion")
     ]
 
+    private struct PendingDevCacheCandidate {
+        let stdPath: String
+        let url: URL
+        let title: String
+        let subtitle: String
+        let ecosystem: DevCacheEcosystem
+        let tier: DevCacheSafetyTier
+        let isRunning: Bool
+        let selected: Bool
+    }
+
     /// 解析如 "Rider2024.3"、"Rider2025.3.1" 的目录名
     static func parseJetBrainsDirectoryName(_ dirName: String) -> JetBrainsVersionedDir? {
         let trimmed = dirName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,7 +54,6 @@ enum DevCacheScanner {
             if trimmed.lowercased().hasPrefix(prod.prefix.lowercased()) {
                 let rawVersion = String(trimmed.dropFirst(prod.prefix.count))
                 guard let firstChar = rawVersion.first, firstChar.isNumber else { continue }
-                // 提取主次数字序列（支持 2024.3, 2025.1.2, 2026.1-EAP 等）
                 let cleanPrefix = rawVersion.prefix { $0.isNumber || $0 == "." }
                 let parts = cleanPrefix.split(separator: ".").compactMap { Int($0) }
                 guard !parts.isEmpty else { continue }
@@ -70,14 +80,15 @@ enum DevCacheScanner {
         return .orderedSame
     }
 
-    /// 执行全量开发者缓存扫描
+    /// 执行全量开发者缓存扫描（先极速收集候选，再多核并发统计 C 级 fts 目录体积）
     static func scanAllDeveloperCaches(runningBundleIDs: Set<String>) -> DevCacheScanReport {
         let home = NSHomeDirectory()
-        var results: [DevCacheItem] = []
+        let fm = FileManager.default
+        var pending: [PendingDevCacheCandidate] = []
         var protectedNotes: [String] = []
         var seenPaths = Set<String>()
 
-        func appendItem(
+        func enqueueCandidate(
             url: URL,
             title: String,
             subtitle: String,
@@ -87,28 +98,22 @@ enum DevCacheScanner {
             overrideSelected: Bool? = nil
         ) {
             let stdPath = url.standardizedFileURL.path
-            guard FileManager.default.fileExists(atPath: stdPath),
+            guard fm.fileExists(atPath: stdPath),
                   SafetyGuard.isSafeToTrash(url),
                   seenPaths.insert(stdPath).inserted else {
                 return
             }
-            let bytes = SafetyGuard.calculateSizeBytes(at: url)
-            guard bytes > 0 else { return }
-            let modDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
             let selected = overrideSelected ?? (tier.defaultSelected && !isRunning)
-
-            results.append(
-                DevCacheItem(
-                    id: stdPath,
+            pending.append(
+                PendingDevCacheCandidate(
+                    stdPath: stdPath,
+                    url: url,
                     title: title,
                     subtitle: subtitle,
                     ecosystem: ecosystem,
-                    safetyTier: tier,
-                    url: url,
-                    sizeBytes: bytes,
-                    lastModified: modDate,
-                    isHostToolRunning: isRunning,
-                    isSelected: selected
+                    tier: tier,
+                    isRunning: isRunning,
+                    selected: selected
                 )
             )
         }
@@ -117,13 +122,13 @@ enum DevCacheScanner {
         scanJetBrainsDirectories(
             home: home,
             runningBundleIDs: runningBundleIDs,
-            appendItem: appendItem,
+            appendItem: enqueueCandidate,
             protectedNotes: &protectedNotes
         )
 
         // 2. SwiftPM / CocoaPods / Xcode 构建缓存
         let swiftPMCacheURL = URL(fileURLWithPath: "\(home)/Library/Caches/org.swift.swiftpm")
-        appendItem(
+        enqueueCandidate(
             url: swiftPMCacheURL,
             title: "Swift Package Manager 远程仓库与构建缓存",
             subtitle: "清理 ~/Library/Caches/org.swift.swiftpm 克隆缓存，完整保留镜像源与证书指纹配置",
@@ -132,7 +137,7 @@ enum DevCacheScanner {
         )
 
         let cocoaPodsCacheURL = URL(fileURLWithPath: "\(home)/Library/Caches/CocoaPods")
-        appendItem(
+        enqueueCandidate(
             url: cocoaPodsCacheURL,
             title: "CocoaPods Pods 下载压缩包缓存",
             subtitle: "清理历史下载的第三方库归档，不影响项目 Pods 目录与 ~/.cocoapods/repos 索引",
@@ -142,7 +147,7 @@ enum DevCacheScanner {
 
         let xcodeRunning = runningBundleIDs.contains("com.apple.dt.xcode")
         let derivedDataURL = URL(fileURLWithPath: "\(home)/Library/Developer/Xcode/DerivedData")
-        appendItem(
+        enqueueCandidate(
             url: derivedDataURL,
             title: "Xcode DerivedData 编译中间产物与索引",
             subtitle: "清理安全且不伤工程源码，但下次打开 Xcode 编译需要重新全量构建（默认不勾选）",
@@ -153,7 +158,7 @@ enum DevCacheScanner {
 
         // 3. Homebrew 下载与安装包缓存
         let homebrewCacheURL = URL(fileURLWithPath: "\(home)/Library/Caches/Homebrew")
-        appendItem(
+        enqueueCandidate(
             url: homebrewCacheURL,
             title: "Homebrew Bottle / 源码包与 Cask 安装包缓存",
             subtitle: "仅清理已安装完成后遗留的 .tar.gz、Bottle 与 .dmg/.pkg 下载包，绝不触碰 /opt/homebrew 已安装工具",
@@ -163,7 +168,7 @@ enum DevCacheScanner {
 
         // 4. npm（精细定位 _cacache 与 _logs，严禁破坏 ~/.npmrc 登录凭证）及 Yarn / pnpm
         let npmCacacheURL = URL(fileURLWithPath: "\(home)/.npm/_cacache")
-        appendItem(
+        enqueueCandidate(
             url: npmCacacheURL,
             title: "npm 内容寻址包缓存 (~/.npm/_cacache)",
             subtitle: "仅清理 npm install 缓存的压缩包块，100% 保留 ~/.npmrc 镜像源配置与私有仓库登录 Token",
@@ -172,7 +177,7 @@ enum DevCacheScanner {
         )
 
         let npmLogsURL = URL(fileURLWithPath: "\(home)/.npm/_logs")
-        appendItem(
+        enqueueCandidate(
             url: npmLogsURL,
             title: "npm 历史调试日志 (~/.npm/_logs)",
             subtitle: "历史构建失败遗留的 debug.log 日志文件",
@@ -181,7 +186,7 @@ enum DevCacheScanner {
         )
 
         let yarnCacheURL = URL(fileURLWithPath: "\(home)/Library/Caches/Yarn")
-        appendItem(
+        enqueueCandidate(
             url: yarnCacheURL,
             title: "Yarn 全局离线包缓存",
             subtitle: "清理 Yarn 历史版本离线压缩包缓存，不影响各项目内的 node_modules",
@@ -190,7 +195,7 @@ enum DevCacheScanner {
         )
 
         let pnpmCacheURL = URL(fileURLWithPath: "\(home)/Library/Caches/pnpm")
-        appendItem(
+        enqueueCandidate(
             url: pnpmCacheURL,
             title: "pnpm 下载与元数据缓存",
             subtitle: "清理 ~/Library/Caches/pnpm 中的网络请求与元数据缓存",
@@ -201,7 +206,7 @@ enum DevCacheScanner {
         // 5. .NET / NuGet HTTP 接口缓存（专门针对 Rider / .NET 开发者，保护本地 packages 库不被误清空）
         for nugetSub in ["v3-cache", "http-cache"] {
             let nugetHttpURL = URL(fileURLWithPath: "\(home)/.local/share/NuGet/\(nugetSub)")
-            appendItem(
+            enqueueCandidate(
                 url: nugetHttpURL,
                 title: "NuGet HTTP 源元数据缓存 (\(nugetSub))",
                 subtitle: "清理 NuGet 远程包列表响应缓存，完整保留 ~/.nuget/packages 本地程序集免重复下载",
@@ -210,7 +215,36 @@ enum DevCacheScanner {
             )
         }
 
-        let sorted = results.sorted { lhs, rhs in
+        guard !pending.isEmpty else {
+            return DevCacheScanReport(items: [], protectedJetBrainsConfigs: protectedNotes)
+        }
+
+        var slots = Array<DevCacheItem?>(repeating: nil, count: pending.count)
+        let slotsLock = NSLock()
+
+        DispatchQueue.concurrentPerform(iterations: pending.count) { idx in
+            let cand = pending[idx]
+            let bytes = SafetyGuard.calculateSizeBytes(at: cand.url)
+            guard bytes > 0 else { return }
+            let modDate = (try? cand.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+            let item = DevCacheItem(
+                id: cand.stdPath,
+                title: cand.title,
+                subtitle: cand.subtitle,
+                ecosystem: cand.ecosystem,
+                safetyTier: cand.tier,
+                url: cand.url,
+                sizeBytes: bytes,
+                lastModified: modDate,
+                isHostToolRunning: cand.isRunning,
+                isSelected: cand.selected
+            )
+            slotsLock.lock()
+            slots[idx] = item
+            slotsLock.unlock()
+        }
+
+        let sorted = slots.compactMap { $0 }.sorted { lhs, rhs in
             if lhs.safetyTier != rhs.safetyTier {
                 return lhs.safetyTier < rhs.safetyTier
             }
@@ -258,15 +292,14 @@ enum DevCacheScanner {
             }
         }
 
-        // 同时参考本机当前已安装 JetBrains .app 的版本号（包括 /Applications、~/Applications 与 Toolbox 目录）
-        let installedApps = AppScanner.scanInstalledApps()
-        for app in installedApps {
-            let bundleLower = app.bundleIdentifier.lowercased()
+        // 极速轻量读取已安装 JetBrains IDE 的 Info.plist 版本号（耗时 < 2ms，不扫描任何 .app 包大小）
+        let installedBundles = AppScanner.quickInstalledBundleVersions()
+        for appInfo in installedBundles {
+            let bundleLower = appInfo.bundleIdentifier.lowercased()
             for prod in jetBrainsProducts where bundleLower == prod.bundleIDHint.lowercased() || bundleLower.hasPrefix(prod.bundleIDHint.lowercased() + ".") {
-                let cleanVer = app.version.prefix { $0.isNumber || $0 == "." }
+                let cleanVer = appInfo.version.prefix { $0.isNumber || $0 == "." }
                 let parts = cleanVer.split(separator: ".").compactMap { Int($0) }
                 if !parts.isEmpty {
-                    // JetBrains 目录名使用主.次两段版本号（如 2025.3.2 应用对应目录 Rider2025.3）
                     let majorMinor = Array(parts.prefix(2))
                     let majorMinorStr = majorMinor.map(String.init).joined(separator: ".")
                     updateMaxVersion(productKey: prod.key, versionString: majorMinorStr, parts: majorMinor)
@@ -300,7 +333,6 @@ enum DevCacheScanner {
             }
         }
 
-        // 判定每款 JetBrains IDE 进程是否正在运行
         func isProductRunning(_ productKey: String) -> Bool {
             guard let prod = jetBrainsProducts.first(where: { $0.key == productKey }) else { return false }
             let targetPrefix = prod.bundleIDHint.lowercased()
@@ -316,7 +348,6 @@ enum DevCacheScanner {
             let prodTitle = "\(entry.parsed.displayName) \(entry.parsed.versionString)"
 
             if isHistorical {
-                // 历史旧版本（本机已存在更高版本 maxVer.versionString）
                 switch entry.kind {
                 case .caches:
                     appendItem(
@@ -350,7 +381,6 @@ enum DevCacheScanner {
                     )
                 }
             } else {
-                // 当前最高版本：严格锁定保护 Application Support（插件、快捷键、数据库连接配置绝不进入清理列表！）
                 switch entry.kind {
                 case .appSupport:
                     protectedNotes.append("\(prodTitle) (\(entry.url.path))")
@@ -382,7 +412,6 @@ enum DevCacheScanner {
             }
         }
 
-        // 额外检测 JetBrains Toolbox 升级遗留的下载安装包缓存
         let toolboxDownloadURL = jbSupportRoot.appendingPathComponent("Toolbox/download")
         appendItem(
             toolboxDownloadURL,

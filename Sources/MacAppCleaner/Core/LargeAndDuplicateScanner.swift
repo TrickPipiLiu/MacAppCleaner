@@ -81,7 +81,7 @@ enum LargeAndDuplicateScanner {
             }
             .sorted { $0.sizeBytes > $1.sizeBytes }
 
-        // 2. 三阶段零误判重复文件检测（仅比较逻辑字节数完全一致且 >= minimumDuplicateBytes 的常规文件）
+        // 2. 三阶段零误判重复文件检测（多核并发首尾采样 + 多核并发全文件流式 SHA-256）
         let dupCandidates = candidates.filter { $0.logicalBytes >= minimumDuplicateBytes }
         let duplicateGroups = detectExactDuplicates(
             candidates: dupCandidates,
@@ -168,7 +168,7 @@ enum LargeAndDuplicateScanner {
         return results
     }
 
-    // MARK: - 三级流水线精确去重（字节大小分组 -> 首尾 64KB 预哈希 -> 全量流式 SHA-256）
+    // MARK: - 三级流水线精确去重（字节大小分组 -> 多核并发首尾 64KB 预哈希 -> 多核并发全量流式 SHA-256）
 
     private static func detectExactDuplicates(
         candidates: [CandidateFile],
@@ -180,66 +180,106 @@ enum LargeAndDuplicateScanner {
             byExactSize[cand.logicalBytes, default: []].append(cand)
         }
 
-        var confirmedGroups: [DuplicateFileGroup] = []
-
+        // 展平所有同大小组，集中并行计算首尾 64KB 采样指纹
+        var stage2Inputs: [(exactSize: Int64, file: CandidateFile)] = []
         for (exactSize, sameSizeFiles) in byExactSize where sameSizeFiles.count >= 2 {
-            // 阶段 2：首尾各 64KB 快速采样哈希预筛，秒级过滤同体积不同内容文件
-            var byPartialHash: [String: [CandidateFile]] = [:]
-            for file in sameSizeFiles {
-                if let partial = computeHeadTailSampleHash(url: file.url, fileSize: exactSize) {
-                    byPartialHash[partial, default: []].append(file)
+            for f in sameSizeFiles {
+                stage2Inputs.append((exactSize, f))
+            }
+        }
+        guard !stage2Inputs.isEmpty else { return [] }
+
+        var stage2Hashes = Array<String?>(repeating: nil, count: stage2Inputs.count)
+        let stage2Lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: stage2Inputs.count) { idx in
+            let entry = stage2Inputs[idx]
+            if let h = computeHeadTailSampleHash(url: entry.file.url, fileSize: entry.exactSize) {
+                stage2Lock.lock()
+                stage2Hashes[idx] = "\(entry.exactSize):\(h)"
+                stage2Lock.unlock()
+            }
+        }
+
+        var byPartialKey: [String: (exactSize: Int64, files: [CandidateFile])] = [:]
+        for idx in stage2Inputs.indices {
+            guard let key = stage2Hashes[idx] else { continue }
+            let entry = stage2Inputs[idx]
+            var bucket = byPartialKey[key] ?? (entry.exactSize, [])
+            bucket.files.append(entry.file)
+            byPartialKey[key] = bucket
+        }
+
+        // 阶段 3：仅对通过首尾采样初筛的候选文件多核并发执行 1MB 流式全文件 SHA-256（发挥 Apple Silicon 硬件 SHA 指令集与 NVMe 并发带宽）
+        var stage3Inputs: [(exactSize: Int64, file: CandidateFile)] = []
+        for (_, bucket) in byPartialKey where bucket.files.count >= 2 {
+            for f in bucket.files {
+                stage3Inputs.append((bucket.exactSize, f))
+            }
+        }
+        guard !stage3Inputs.isEmpty else { return [] }
+
+        var stage3FullSHA = Array<String?>(repeating: nil, count: stage3Inputs.count)
+        let stage3Lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: stage3Inputs.count) { idx in
+            let entry = stage3Inputs[idx]
+            if let sha = computeFullStreamSHA256(url: entry.file.url) {
+                stage3Lock.lock()
+                stage3FullSHA[idx] = sha
+                stage3Lock.unlock()
+            }
+        }
+
+        var byFullSHA256: [String: (exactSize: Int64, files: [CandidateFile])] = [:]
+        for idx in stage3Inputs.indices {
+            guard let shaHex = stage3FullSHA[idx] else { continue }
+            let entry = stage3Inputs[idx]
+            var bucket = byFullSHA256[shaHex] ?? (entry.exactSize, [])
+            bucket.files.append(entry.file)
+            byFullSHA256[shaHex] = bucket
+        }
+
+        var confirmedGroups: [DuplicateFileGroup] = []
+        for (shaHex, bucket) in byFullSHA256 where bucket.files.count >= 2 {
+            let identicalFiles = bucket.files
+            let exactSize = bucket.exactSize
+
+            // 挑选最适合作为保留原件的一份：优先不含 "(1)" / "copy" / "副本" 字样、其次修改时间最早、路径最短的文件
+            let sortedForKeep = identicalFiles.sorted { lhs, rhs in
+                let lCopyPenalty = looksLikeCopyFileName(lhs.url.deletingPathExtension().lastPathComponent) ? 1 : 0
+                let rCopyPenalty = looksLikeCopyFileName(rhs.url.deletingPathExtension().lastPathComponent) ? 1 : 0
+                if lCopyPenalty != rCopyPenalty {
+                    return lCopyPenalty < rCopyPenalty
                 }
+                let lDate = lhs.lastModified ?? .distantFuture
+                let rDate = rhs.lastModified ?? .distantFuture
+                if lDate != rDate {
+                    return lDate < rDate
+                }
+                return lhs.url.path.count < rhs.url.path.count
             }
 
-            // 阶段 3：对通过预筛的候选执行 1MB 分块全文件流式 SHA-256 哈希，确保 100% 字节级一致
-            for (_, partialMatches) in byPartialHash where partialMatches.count >= 2 {
-                var byFullSHA256: [String: [CandidateFile]] = [:]
-                for file in partialMatches {
-                    if let fullHex = computeFullStreamSHA256(url: file.url) {
-                        byFullSHA256[fullHex, default: []].append(file)
-                    }
-                }
-
-                for (shaHex, identicalFiles) in byFullSHA256 where identicalFiles.count >= 2 {
-                    // 挑选最适合作为保留原件的一份：优先不含 "(1)" / "copy" / "副本" 字样、其次修改时间最早、路径最短的文件
-                    let sortedForKeep = identicalFiles.sorted { lhs, rhs in
-                        let lCopyPenalty = looksLikeCopyFileName(lhs.url.deletingPathExtension().lastPathComponent) ? 1 : 0
-                        let rCopyPenalty = looksLikeCopyFileName(rhs.url.deletingPathExtension().lastPathComponent) ? 1 : 0
-                        if lCopyPenalty != rCopyPenalty {
-                            return lCopyPenalty < rCopyPenalty
-                        }
-                        let lDate = lhs.lastModified ?? .distantFuture
-                        let rDate = rhs.lastModified ?? .distantFuture
-                        if lDate != rDate {
-                            return lDate < rDate
-                        }
-                        return lhs.url.path.count < rhs.url.path.count
-                    }
-
-                    let members: [DuplicateFileMember] = sortedForKeep.enumerated().map { idx, cand in
-                        let isKeepOriginal = (idx == 0)
-                        return DuplicateFileMember(
-                            id: cand.url.path,
-                            url: cand.url,
-                            fileName: cand.url.lastPathComponent,
-                            lastModified: cand.lastModified,
-                            isRecommendedKeep: isKeepOriginal,
-                            isSelected: isKeepOriginal ? false : autoSelectExtraDuplicates
-                        )
-                    }
-
-                    let displayBytes = max(sortedForKeep[0].allocatedBytes, exactSize)
-                    confirmedGroups.append(
-                        DuplicateFileGroup(
-                            id: shaHex,
-                            sha256Hex: shaHex,
-                            displayTitle: sortedForKeep[0].url.lastPathComponent,
-                            eachSizeBytes: displayBytes,
-                            members: members
-                        )
-                    )
-                }
+            let members: [DuplicateFileMember] = sortedForKeep.enumerated().map { idx, cand in
+                let isKeepOriginal = (idx == 0)
+                return DuplicateFileMember(
+                    id: cand.url.path,
+                    url: cand.url,
+                    fileName: cand.url.lastPathComponent,
+                    lastModified: cand.lastModified,
+                    isRecommendedKeep: isKeepOriginal,
+                    isSelected: isKeepOriginal ? false : autoSelectExtraDuplicates
+                )
             }
+
+            let displayBytes = max(sortedForKeep[0].allocatedBytes, exactSize)
+            confirmedGroups.append(
+                DuplicateFileGroup(
+                    id: shaHex,
+                    sha256Hex: shaHex,
+                    displayTitle: sortedForKeep[0].url.lastPathComponent,
+                    eachSizeBytes: displayBytes,
+                    members: members
+                )
+            )
         }
 
         return confirmedGroups.sorted { lhs, rhs in

@@ -178,19 +178,27 @@ enum ProjectArtifactScanner {
             )
         }
 
-        var groups: [ProjectArtifactGroup] = []
-        let calendar = Calendar.current
+        let projectEntries = Array(rawArtifactsByProjectRoot)
+        guard !projectEntries.isEmpty else { return [] }
 
-        for (projectRootURL, artifactTuples) in rawArtifactsByProjectRoot {
+        var slots = Array<ProjectArtifactGroup?>(repeating: nil, count: projectEntries.count)
+        let slotsLock = NSLock()
+
+        // 多核并行统计每个代码仓库的最新源码活动时间与各构建产物目录体积
+        DispatchQueue.concurrentPerform(iterations: projectEntries.count) { idx in
+            let (projectRootURL, artifactTuples) = projectEntries[idx]
+            let localFM = FileManager.default
+            let localCalendar = Calendar.current
+
             let lastActive = latestSourceActivityDate(in: projectRootURL)
-            let days = max(0, calendar.dateComponents([.day], from: lastActive, to: now).day ?? 0)
+            let days = max(0, localCalendar.dateComponents([.day], from: lastActive, to: now).day ?? 0)
 
             if minimumIdleDays > 0 && days < minimumIdleDays {
-                continue
+                return
             }
 
             let isSelfCleaner = projectRootURL.lastPathComponent == "MacAppCleaner"
-                && fm.fileExists(atPath: projectRootURL.appendingPathComponent("Sources/MacAppCleaner").path)
+                && localFM.fileExists(atPath: projectRootURL.appendingPathComponent("Sources/MacAppCleaner").path)
 
             let shouldAutoSelect = !isSelfCleaner && (minimumIdleDays > 0 ? true : days >= 30)
 
@@ -220,23 +228,24 @@ enum ProjectArtifactScanner {
                 )
             }
 
-            guard !builtItems.isEmpty else { continue }
+            guard !builtItems.isEmpty else { return }
             builtItems.sort { $0.sizeBytes > $1.sizeBytes }
 
-            groups.append(
-                ProjectArtifactGroup(
-                    id: projectRootURL.standardizedFileURL.path,
-                    projectName: projectRootURL.lastPathComponent,
-                    projectRootURL: projectRootURL,
-                    lastSourceModifiedDate: lastActive,
-                    idleDays: days,
-                    isSelfCleanerRepo: isSelfCleaner,
-                    items: builtItems
-                )
+            let group = ProjectArtifactGroup(
+                id: projectRootURL.standardizedFileURL.path,
+                projectName: projectRootURL.lastPathComponent,
+                projectRootURL: projectRootURL,
+                lastSourceModifiedDate: lastActive,
+                idleDays: days,
+                isSelfCleanerRepo: isSelfCleaner,
+                items: builtItems
             )
+            slotsLock.lock()
+            slots[idx] = group
+            slotsLock.unlock()
         }
 
-        return groups.sorted { lhs, rhs in
+        return slots.compactMap { $0 }.sorted { lhs, rhs in
             if lhs.totalSizeBytes != rhs.totalSizeBytes {
                 return lhs.totalSizeBytes > rhs.totalSizeBytes
             }

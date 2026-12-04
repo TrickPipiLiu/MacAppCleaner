@@ -17,7 +17,7 @@ struct MainWindowView: View {
         HStack(spacing: 0) {
             // 左侧自定义固定宽度导航栏（彻底告别 NavigationSplitView 标题跨栏溢出与分割线错位）
             VStack(spacing: 0) {
-                // 左上角 84pt 顶栏（顶部固定留白 32pt 避让红黄绿交通灯按钮，品牌区垂直中轴与右侧 PageHeroHeader 严格同轴，84pt 底线水平贯通）
+                // 左上角 84pt 顶栏（支持单击拖拽窗口、双击自动最大化/还原，同时避让左上角红黄绿交通灯按钮）
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 11) {
                         ZStack {

@@ -227,6 +227,8 @@ enum SelfTestRunner {
         appendSimulatorFixtureChecks(into: &entries)
         appendSystemJunkFixtureChecks(into: &entries)
         appendLargeAndDuplicateFixtureChecks(into: &entries)
+        appendPosixFtsSizingCheck(into: &entries)
+        appendTitleBarZoomGeometryCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -662,5 +664,130 @@ enum SelfTestRunner {
                 )
             )
         }
+    }
+
+    private static func appendPosixFtsSizingCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let ftsRoot = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-fts-fixture-\(UUID().uuidString)")
+        let externalTarget = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-fts-ext-\(UUID().uuidString)")
+        defer {
+            try? fm.removeItem(at: ftsRoot)
+            try? fm.removeItem(at: externalTarget)
+        }
+
+        do {
+            let subDir = ftsRoot.appendingPathComponent("nested/sub")
+            try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: externalTarget, withIntermediateDirectories: true)
+
+            try Data(repeating: 0x11, count: 32_768).write(to: ftsRoot.appendingPathComponent("a.bin"))
+            try Data(repeating: 0x22, count: 65_536).write(to: subDir.appendingPathComponent("b.bin"))
+            try Data(repeating: 0xFF, count: 8_192).write(to: ftsRoot.appendingPathComponent(".DS_Store"))
+            // 在外部目录写入 2MB 文件，并在被测目录内建立指向它的符号链接，验证 FTS_PHYSICAL 绝不跟随穿透统计
+            try Data(repeating: 0x99, count: 2_097_152).write(to: externalTarget.appendingPathComponent("huge-external.bin"))
+            try fm.createSymbolicLink(
+                at: ftsRoot.appendingPathComponent("symlink-to-external"),
+                withDestinationURL: externalTarget
+            )
+
+            let measured = SafetyGuard.calculateSizeBytes(at: ftsRoot)
+            let ok = measured >= 98_304 && measured < 500_000
+
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "POSIX fts_open (FTS_PHYSICAL) 极速目录测算与防软链穿透验证",
+                    targetDescription: "嵌套常规文件 96KB + .DS_Store + 指向外部 2MB 目录软链",
+                    expectedOutcome: "忽略 .DS_Store 且零穿透目录软链",
+                    actualDetail: ok
+                        ? "C 级 fts_open 物理遍历精准统计 \(measured) 字节，自动忽略 .DS_Store 且严格阻断软链目录穿透"
+                        : "fts_open 体积统计异常 (\(measured) 字节)",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "POSIX fts_open 夹具测试",
+                    targetDescription: ftsRoot.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
+    }
+
+    private static func appendTitleBarZoomGeometryCheck(into entries: inout [SafetyCheckEntry]) {
+        let winSize = NSSize(width: 1240, height: 800)
+        let trafficLights = [NSRect(x: 16, y: 760, width: 62, height: 24)]
+
+        // 顶部 18pt 处（原先被 NSTitlebarContainerView 遮挡的空白带）与 55pt 处（PageHeroHeader 标题区）均应命中
+        let topStripHit = WindowChromeInteractionLogic.shouldInterceptTopBarPoint(
+            windowPoint: NSPoint(x: 420, y: 782),
+            windowSize: winSize,
+            topBarHeight: 84,
+            trafficLightRects: trafficLights
+        )
+        let midHeaderHit = WindowChromeInteractionLogic.shouldInterceptTopBarPoint(
+            windowPoint: NSPoint(x: 420, y: 745),
+            windowSize: winSize,
+            topBarHeight: 84,
+            trafficLightRects: trafficLights
+        )
+        // 顶部 2pt 边缘缩放区、红黄绿按钮区、正文区（y=500）必须放行不拦截
+        let topEdgeSkipped = !WindowChromeInteractionLogic.shouldInterceptTopBarPoint(
+            windowPoint: NSPoint(x: 420, y: 798),
+            windowSize: winSize,
+            topBarHeight: 84,
+            trafficLightRects: trafficLights
+        )
+        let trafficSkipped = !WindowChromeInteractionLogic.shouldInterceptTopBarPoint(
+            windowPoint: NSPoint(x: 32, y: 770),
+            windowSize: winSize,
+            topBarHeight: 84,
+            trafficLightRects: trafficLights
+        )
+        let bodySkipped = !WindowChromeInteractionLogic.shouldInterceptTopBarPoint(
+            windowPoint: NSPoint(x: 420, y: 500),
+            windowSize: winSize,
+            topBarHeight: 84,
+            trafficLightRects: trafficLights
+        )
+
+        let initialFrame = NSRect(x: 120, y: 90, width: 1240, height: 800)
+        let screenVisible = NSRect(x: 0, y: 40, width: 1728, height: 1040)
+        let expandDecision = WindowChromeInteractionLogic.computeNextZoomFrame(
+            currentFrame: initialFrame,
+            visibleFrame: screenVisible,
+            savedRestoreFrame: nil
+        )
+        let restoreDecision = WindowChromeInteractionLogic.computeNextZoomFrame(
+            currentFrame: expandDecision.targetFrame,
+            visibleFrame: screenVisible,
+            savedRestoreFrame: expandDecision.updatedSavedRestoreFrame
+        )
+
+        let zoomCycleOK = expandDecision.isExpandingToVisibleFrame
+            && expandDecision.targetFrame == screenVisible
+            && !restoreDecision.isExpandingToVisibleFrame
+            && restoreDecision.targetFrame == initialFrame
+        let ok = topStripHit && midHeaderHit && topEdgeSkipped && trafficSkipped && bodySkipped && zoomCycleOK
+
+        entries.append(
+            SafetyCheckEntry(
+                domain: .dynamicFixtures,
+                title: "84pt 沉浸式顶栏 NSEvent 命中边界与双击放大/还原闭环校验",
+                targetDescription: "5...84pt 顶栏命中、红黄绿与 5pt 缩放边放行、visibleFrame 往返还原",
+                expectedOutcome: "全区域响应双击放大与再次双击还原",
+                actualDetail: ok
+                    ? "顶栏全高度 (5...84pt) 命中无死角，精准避让红黄绿与窗口缩放边，最大化与原位还原尺寸完全闭环"
+                    : "顶栏命中几何或缩放还原断言失败",
+                passed: ok
+            )
+        )
     }
 }

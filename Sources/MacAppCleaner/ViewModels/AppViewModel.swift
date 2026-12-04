@@ -76,18 +76,38 @@ final class AppViewModel: ObservableObject {
     @Published var selectedSection: SidebarSection = .uninstaller
     @Published var hasFullDiskAccess: Bool = false
 
-    // 模块 1：已安装应用卸载 + 后台并发汇总「本体 + 关联残留」总体积
-    @Published var installedApps: [InstalledApp] = []
+    // 模块 1：已安装应用卸载 + 预缓存 O(1) 排序汇总结果 + 后台并发汇总「本体 + 关联残留」总体积
+    @Published var installedApps: [InstalledApp] = [] {
+        didSet { rebuildDisplayedApps() }
+    }
+    @Published private(set) var displayedApps: [InstalledApp] = []
+    @Published private(set) var displayedCombinedBytes: Int64 = 0
+    @Published private(set) var displayedLeftoverBytes: Int64 = 0
+    @Published private(set) var displayedMaxAppBytes: Int64 = 1
+
     @Published var isScanningApps: Bool = false
     @Published var isCalculatingCombinedSizes: Bool = false
     @Published var combinedSizeCalculatedCount: Int = 0
     @Published var selectedAppID: String?
     @Published var currentAppLeftovers: [LeftoverItem] = []
     @Published var isScanningLeftovers: Bool = false
-    @Published var appSearchQuery: String = ""
-    @Published var appSortOrder: AppSortOrder = .combinedSizeDesc
+    @Published var appSearchQuery: String = "" {
+        didSet {
+            if oldValue != appSearchQuery {
+                rebuildDisplayedApps()
+            }
+        }
+    }
+    @Published var appSortOrder: AppSortOrder = .combinedSizeDesc {
+        didSet {
+            if oldValue != appSortOrder {
+                rebuildDisplayedApps()
+            }
+        }
+    }
 
     private var cachedLeftoversByAppID: [String: [LeftoverItem]] = [:]
+    private var sharedLeftoverSnapshot: LeftoverEnvironmentSnapshot?
     private var appScanGeneration = UUID()
 
     // 模块 1.5：日常系统与应用垃圾清理
@@ -193,13 +213,34 @@ final class AppViewModel: ObservableObject {
     // MARK: - 模块 1：应用扫描与「本体 + 关联残留」合并总体积并发计算
 
     var filteredApps: [InstalledApp] {
+        displayedApps
+    }
+
+    private func rebuildDisplayedApps() {
         let q = appSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let base = q.isEmpty ? installedApps : installedApps.filter {
             $0.displayName.lowercased().contains(q)
             || $0.name.lowercased().contains(q)
             || $0.bundleIdentifier.lowercased().contains(q)
         }
-        return InstalledApp.sortApps(base, by: appSortOrder)
+        let sorted = InstalledApp.sortApps(base, by: appSortOrder)
+
+        var totalCombined: Int64 = 0
+        var totalLeftover: Int64 = 0
+        var maxCombined: Int64 = 1
+        for app in sorted {
+            let comb = app.combinedTotalBytes
+            totalCombined += comb
+            totalLeftover += (app.leftoverSizeBytes ?? 0)
+            if comb > maxCombined {
+                maxCombined = comb
+            }
+        }
+
+        displayedApps = sorted
+        displayedCombinedBytes = totalCombined
+        displayedLeftoverBytes = totalLeftover
+        displayedMaxAppBytes = maxCombined
     }
 
     var selectedApp: InstalledApp? {
@@ -212,37 +253,45 @@ final class AppViewModel: ObservableObject {
         let generation = UUID()
         appScanGeneration = generation
         cachedLeftoversByAppID.removeAll()
+        sharedLeftoverSnapshot = nil
         isScanningApps = true
 
-        let scanned = await Task.detached(priority: .userInitiated) {
-            AppScanner.scanInstalledApps(includeAppleAppsInApplicationsFolder: false)
+        let (scanned, envSnapshot) = await Task.detached(priority: .userInitiated) { () -> ([InstalledApp], LeftoverEnvironmentSnapshot) in
+            let apps = AppScanner.scanInstalledApps(includeAppleAppsInApplicationsFolder: false)
+            let snap = LeftoverScanner.captureEnvironmentSnapshot(installedApps: apps)
+            return (apps, snap)
         }.value
 
         guard appScanGeneration == generation else { return }
+        sharedLeftoverSnapshot = envSnapshot
         installedApps = scanned
         isScanningApps = false
 
         if let currentID = selectedAppID, scanned.contains(where: { $0.id == currentID }) {
             await scanLeftoversForSelectedApp()
-        } else if let first = filteredApps.first {
+        } else if let first = displayedApps.first {
             selectedAppID = first.id
             await scanLeftoversForSelectedApp()
         } else {
             currentAppLeftovers = []
         }
 
-        // 启动后台高并发残留体积预扫描，实时填充分发「应用本体 + 关联残留」合并总体积
+        // 启动后台高并发残留体积预扫描，共享单次内存索引快照并批量合并写回，消除 UI 重绘风暴
         Task {
-            await precomputeAllLeftoverSizes(for: scanned, generation: generation)
+            await precomputeAllLeftoverSizes(for: scanned, snapshot: envSnapshot, generation: generation)
         }
     }
 
-    private func precomputeAllLeftoverSizes(for apps: [InstalledApp], generation: UUID) async {
+    private func precomputeAllLeftoverSizes(
+        for apps: [InstalledApp],
+        snapshot: LeftoverEnvironmentSnapshot,
+        generation: UUID
+    ) async {
         guard !apps.isEmpty else { return }
         isCalculatingCombinedSizes = true
         combinedSizeCalculatedCount = 0
 
-        let chunkSize = 6
+        let chunkSize = 16
         var startIndex = 0
 
         while startIndex < apps.count {
@@ -264,7 +313,8 @@ final class AppViewModel: ObservableObject {
                             let fullItems = LeftoverScanner.scanLeftovers(
                                 for: app,
                                 includeAppBundleItself: true,
-                                otherInstalledApps: allSnapshot
+                                otherInstalledApps: allSnapshot,
+                                snapshot: snapshot
                             )
                             let associatedOnly = fullItems.filter { $0.category != .appBundle }
                             let confidentBytes = associatedOnly
@@ -275,6 +325,7 @@ final class AppViewModel: ObservableObject {
                     }
 
                     var collected: [(String, [LeftoverItem], Int64, Int)] = []
+                    collected.reserveCapacity(batch.count)
                     for await res in group {
                         collected.append(res)
                     }
@@ -287,16 +338,25 @@ final class AppViewModel: ObservableObject {
                 return
             }
 
+            // 本地副本一次性修改后单次写回 @Published，每批只触发 1 次 SwiftUI 视图刷新
+            var updatedApps = installedApps
+            var idToIndex: [String: Int] = [:]
+            idToIndex.reserveCapacity(updatedApps.count)
+            for (i, a) in updatedApps.enumerated() {
+                idToIndex[a.id] = i
+            }
+
             for entry in batchResults {
                 cachedLeftoversByAppID[entry.appID] = entry.items
-                if let idx = installedApps.firstIndex(where: { $0.id == entry.appID }) {
-                    installedApps[idx].leftoverSizeBytes = entry.exactHighLeftoverBytes
-                    installedApps[idx].leftoverItemCount = entry.leftoverCount
+                if let idx = idToIndex[entry.appID] {
+                    updatedApps[idx].leftoverSizeBytes = entry.exactHighLeftoverBytes
+                    updatedApps[idx].leftoverItemCount = entry.leftoverCount
                 }
                 if selectedAppID == entry.appID && currentAppLeftovers.isEmpty {
                     currentAppLeftovers = entry.items
                 }
             }
+            installedApps = updatedApps
             combinedSizeCalculatedCount += batchResults.count
             startIndex = endIndex
         }
@@ -329,22 +389,26 @@ final class AppViewModel: ObservableObject {
 
         isScanningLeftovers = true
         let allAppsSnapshot = installedApps
+        let envSnap = sharedLeftoverSnapshot
         let targetID = app.id
         let items = await Task.detached(priority: .userInitiated) {
             LeftoverScanner.scanLeftovers(
                 for: app,
                 includeAppBundleItself: true,
-                otherInstalledApps: allAppsSnapshot
+                otherInstalledApps: allAppsSnapshot,
+                snapshot: envSnap
             )
         }.value
 
         cachedLeftoversByAppID[targetID] = items
         if let idx = installedApps.firstIndex(where: { $0.id == targetID }) {
             let assoc = items.filter { $0.category != .appBundle }
-            installedApps[idx].leftoverSizeBytes = assoc
+            var updated = installedApps
+            updated[idx].leftoverSizeBytes = assoc
                 .filter { $0.confidence == .exact || $0.confidence == .high }
                 .reduce(Int64(0)) { $0 + $1.sizeBytes }
-            installedApps[idx].leftoverItemCount = assoc.count
+            updated[idx].leftoverItemCount = assoc.count
+            installedApps = updated
         }
 
         if selectedAppID == targetID {
@@ -362,16 +426,18 @@ final class AppViewModel: ObservableObject {
     }
 
     func setAllLeftoversSelection(_ selected: Bool, onlyExactAndHigh: Bool = false) {
-        for idx in currentAppLeftovers.indices {
+        var updated = currentAppLeftovers
+        for idx in updated.indices {
             if onlyExactAndHigh {
-                let conf = currentAppLeftovers[idx].confidence
-                currentAppLeftovers[idx].isSelected = (conf == .exact || conf == .high)
+                let conf = updated[idx].confidence
+                updated[idx].isSelected = (conf == .exact || conf == .high)
             } else {
-                currentAppLeftovers[idx].isSelected = selected
+                updated[idx].isSelected = selected
             }
         }
+        currentAppLeftovers = updated
         if let appID = selectedAppID {
-            cachedLeftoversByAppID[appID] = currentAppLeftovers
+            cachedLeftoversByAppID[appID] = updated
         }
     }
 
@@ -438,16 +504,20 @@ final class AppViewModel: ObservableObject {
     }
 
     func selectSafeDevCachesOnly() {
-        for idx in devCacheItems.indices {
-            let item = devCacheItems[idx]
-            devCacheItems[idx].isSelected = (item.safetyTier == .safeReclaim && !item.isHostToolRunning)
+        var updated = devCacheItems
+        for idx in updated.indices {
+            let item = updated[idx]
+            updated[idx].isSelected = (item.safetyTier == .safeReclaim && !item.isHostToolRunning)
         }
+        devCacheItems = updated
     }
 
     func deselectAllDevCaches() {
-        for idx in devCacheItems.indices {
-            devCacheItems[idx].isSelected = false
+        var updated = devCacheItems
+        for idx in updated.indices {
+            updated[idx].isSelected = false
         }
+        devCacheItems = updated
     }
 
     func executeSelectedDevCachesCleanup() async {
@@ -598,28 +668,34 @@ final class AppViewModel: ObservableObject {
 
     func setProjectGroupSelection(groupID: String, selected: Bool) {
         guard let gIdx = projectArtifactGroups.firstIndex(where: { $0.id == groupID }) else { return }
-        for iIdx in projectArtifactGroups[gIdx].items.indices {
-            projectArtifactGroups[gIdx].items[iIdx].isSelected = selected
+        var updated = projectArtifactGroups
+        for iIdx in updated[gIdx].items.indices {
+            updated[gIdx].items[iIdx].isSelected = selected
         }
+        projectArtifactGroups = updated
     }
 
     func selectIdleProjectsOnly() {
         let effectiveDays = max(staleDaysThreshold.rawValue, 30)
-        for gIdx in projectArtifactGroups.indices {
-            let grp = projectArtifactGroups[gIdx]
+        var updated = projectArtifactGroups
+        for gIdx in updated.indices {
+            let grp = updated[gIdx]
             let shouldSelect = !grp.isSelfCleanerRepo && grp.idleDays >= effectiveDays
-            for iIdx in projectArtifactGroups[gIdx].items.indices {
-                projectArtifactGroups[gIdx].items[iIdx].isSelected = shouldSelect
+            for iIdx in updated[gIdx].items.indices {
+                updated[gIdx].items[iIdx].isSelected = shouldSelect
             }
         }
+        projectArtifactGroups = updated
     }
 
     func deselectAllProjectArtifacts() {
-        for gIdx in projectArtifactGroups.indices {
-            for iIdx in projectArtifactGroups[gIdx].items.indices {
-                projectArtifactGroups[gIdx].items[iIdx].isSelected = false
+        var updated = projectArtifactGroups
+        for gIdx in updated.indices {
+            for iIdx in updated[gIdx].items.indices {
+                updated[gIdx].items[iIdx].isSelected = false
             }
         }
+        projectArtifactGroups = updated
     }
 
     func executeSelectedProjectArtifactsCleanup() async {
@@ -821,9 +897,11 @@ final class AppViewModel: ObservableObject {
 
     func setOrphanGroupSelection(groupID: String, selected: Bool) {
         guard let gIdx = orphanGroups.firstIndex(where: { $0.id == groupID }) else { return }
-        for iIdx in orphanGroups[gIdx].items.indices {
-            orphanGroups[gIdx].items[iIdx].isSelected = selected
+        var updated = orphanGroups
+        for iIdx in updated[gIdx].items.indices {
+            updated[gIdx].items[iIdx].isSelected = selected
         }
+        orphanGroups = updated
     }
 
     func executeSelectedOrphansCleanup() async {
@@ -892,9 +970,11 @@ final class AppViewModel: ObservableObject {
     }
 
     func selectOnlyBrokenServices() {
-        for idx in serviceEntries.indices {
-            serviceEntries[idx].isSelected = !serviceEntries[idx].executableExists
+        var updated = serviceEntries
+        for idx in updated.indices {
+            updated[idx].isSelected = !updated[idx].executableExists
         }
+        serviceEntries = updated
     }
 
     func executeSelectedServicesCleanup() async {
@@ -1080,16 +1160,20 @@ final class AppViewModel: ObservableObject {
     }
 
     func selectRecommendedSystemJunkOnly() {
-        for idx in systemJunkItems.indices {
-            let item = systemJunkItems[idx]
-            systemJunkItems[idx].isSelected = (item.safetyTier == .safeAutoReclaim && !item.requiresAdmin)
+        var updated = systemJunkItems
+        for idx in updated.indices {
+            let item = updated[idx]
+            updated[idx].isSelected = (item.safetyTier == .safeAutoReclaim && !item.requiresAdmin)
         }
+        systemJunkItems = updated
     }
 
     func deselectAllSystemJunk() {
-        for idx in systemJunkItems.indices {
-            systemJunkItems[idx].isSelected = false
+        var updated = systemJunkItems
+        for idx in updated.indices {
+            updated[idx].isSelected = false
         }
+        systemJunkItems = updated
     }
 
     func executeSelectedSystemJunkCleanup() async {
@@ -1251,9 +1335,11 @@ final class AppViewModel: ObservableObject {
     }
 
     func deselectAllLargeFiles() {
-        for idx in largeFileItems.indices {
-            largeFileItems[idx].isSelected = false
+        var updated = largeFileItems
+        for idx in updated.indices {
+            updated[idx].isSelected = false
         }
+        largeFileItems = updated
     }
 
     func toggleDuplicateMemberSelection(groupID: String, memberID: String) {
@@ -1262,7 +1348,6 @@ final class AppViewModel: ObservableObject {
 
         let currentlySelected = duplicateGroups[gIdx].members[mIdx].isSelected
         if !currentlySelected {
-            // 硬性保护：勾选前检查剩余未勾选数量，绝不允许将整组所有副本全部勾空！
             let remainingUnchecked = duplicateGroups[gIdx].members.filter { !$0.isSelected }.count
             if remainingUnchecked <= 1 {
                 return
@@ -1272,23 +1357,27 @@ final class AppViewModel: ObservableObject {
     }
 
     func autoSelectDuplicateExtrasKeepingOriginal() {
-        for gIdx in duplicateGroups.indices {
-            for mIdx in duplicateGroups[gIdx].members.indices {
-                let keep = duplicateGroups[gIdx].members[mIdx].isRecommendedKeep || (mIdx == 0)
-                duplicateGroups[gIdx].members[mIdx].isSelected = !keep
+        var updated = duplicateGroups
+        for gIdx in updated.indices {
+            for mIdx in updated[gIdx].members.indices {
+                let keep = updated[gIdx].members[mIdx].isRecommendedKeep || (mIdx == 0)
+                updated[gIdx].members[mIdx].isSelected = !keep
             }
-            if duplicateGroups[gIdx].members.allSatisfy(\.isSelected), !duplicateGroups[gIdx].members.isEmpty {
-                duplicateGroups[gIdx].members[0].isSelected = false
+            if updated[gIdx].members.allSatisfy(\.isSelected), !updated[gIdx].members.isEmpty {
+                updated[gIdx].members[0].isSelected = false
             }
         }
+        duplicateGroups = updated
     }
 
     func deselectAllDuplicates() {
-        for gIdx in duplicateGroups.indices {
-            for mIdx in duplicateGroups[gIdx].members.indices {
-                duplicateGroups[gIdx].members[mIdx].isSelected = false
+        var updated = duplicateGroups
+        for gIdx in updated.indices {
+            for mIdx in updated[gIdx].members.indices {
+                updated[gIdx].members[mIdx].isSelected = false
             }
         }
+        duplicateGroups = updated
     }
 
     func executeSelectedLargeFilesCleanup() async {
