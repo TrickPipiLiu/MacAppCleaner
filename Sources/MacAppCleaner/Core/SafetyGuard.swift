@@ -171,7 +171,7 @@ enum SafetyGuard {
         "com.apple.terminal",
         "com.googlecode.iterm2",
         "dev.warp.warp-stable",
-        "com.nanhanbeicha.macappcleaner"
+        "com.trickpipiliu.macappcleaner"
     ]
 
     static let sharedVendorFolderNames: Set<String> = [

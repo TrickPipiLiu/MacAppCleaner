@@ -26,7 +26,7 @@ final class TrashWatcher: ObservableObject {
     private var dispatchSource: DispatchSourceFileSystemObject?
     private var debounceWorkItem: DispatchWorkItem?
     private var knownTrashAppPaths = Set<String>()
-    private let watchQueue = DispatchQueue(label: "com.nanhanbeicha.MacAppCleaner.trashwatcher", qos: .utility)
+    private let watchQueue = DispatchQueue(label: "com.trickpipiliu.MacAppCleaner.trashwatcher", qos: .utility)
 
     var trashDirectoryURL: URL {
         URL(fileURLWithPath: "\(NSHomeDirectory())/.Trash")
