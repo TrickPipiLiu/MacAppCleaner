@@ -40,7 +40,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .systemJunk: return "应用缓存 · 崩溃日志 · 残留安装包"
         case .spaceLens: return "交互式占比雷达 · 逐层下钻"
         case .largeAndDuplicates: return "冷门大文件 · SHA-256 精确去重"
-        case .developerCaches: return "包缓存 · 闲置工程 · 模拟器/Docker"
+        case .developerCaches: return "包缓存 · 工程 · AI 插件与大模型"
         case .orphans: return "清理已删软件遗留垃圾"
         case .daemonsAndReceipts: return "LaunchDaemons 与 .pkg"
         case .trashMonitor: return "菜单栏容量盘 · 低空间预警 · 自启"
@@ -216,6 +216,12 @@ final class AppViewModel: ObservableObject {
     @Published var isScanningUniversalApps: Bool = false
     @Published var hasScannedUniversalAppsOnce: Bool = false
     @Published var showUniversalThinConfirm: Bool = false
+
+    // 模块 2D：AI 编辑器多版本旧插件去重与本地大模型巡检
+    @Published var aiEditorModelSnapshot: AIEditorAndModelSnapshot? = nil
+    @Published var isScanningAIModels: Bool = false
+    @Published var hasScannedAIModelsOnce: Bool = false
+    @Published var showAIModelsTrashConfirm: Bool = false
 
     let trashWatcher = TrashWatcher()
     let diskMonitor = DiskSpaceMonitor()
@@ -1862,6 +1868,84 @@ final class AppViewModel: ObservableObject {
 
         await runUniversalBinaryScan()
         await loadInstalledApps()
+    }
+
+    // MARK: - 模块 2D：AI 编辑器冗余旧插件与本地大模型巡检控制流
+
+    func runAIEditorAndModelsScan() async {
+        guard !isScanningAIModels else { return }
+        isScanningAIModels = true
+
+        let runIDs = Set(
+            NSWorkspace.shared.runningApplications
+                .compactMap { $0.bundleIdentifier?.lowercased() }
+        )
+
+        let snap = await Task.detached(priority: .userInitiated) {
+            AIEditorAndModelScanner.scanAll(runningBundleIDs: runIDs)
+        }.value
+
+        aiEditorModelSnapshot = snap
+        hasScannedAIModelsOnce = true
+        isScanningAIModels = false
+    }
+
+    func toggleAIEditorItemSelection(id: String) {
+        guard var snap = aiEditorModelSnapshot,
+              let idx = snap.editorItems.firstIndex(where: { $0.id == id }) else { return }
+        snap.editorItems[idx].isSelected.toggle()
+        aiEditorModelSnapshot = snap
+    }
+
+    func toggleLocalAIModelSelection(id: String) {
+        guard var snap = aiEditorModelSnapshot,
+              let idx = snap.modelEntries.firstIndex(where: { $0.id == id }) else { return }
+        snap.modelEntries[idx].isSelected.toggle()
+        aiEditorModelSnapshot = snap
+    }
+
+    func selectSafeAIItemsOnly() {
+        guard var snap = aiEditorModelSnapshot else { return }
+        for idx in snap.editorItems.indices {
+            snap.editorItems[idx].isSelected = !snap.editorItems[idx].isEditorRunning
+        }
+        for idx in snap.modelEntries.indices {
+            snap.modelEntries[idx].isSelected = snap.modelEntries[idx].isOrphanPartialBlob
+        }
+        aiEditorModelSnapshot = snap
+    }
+
+    func deselectAllAIItems() {
+        guard var snap = aiEditorModelSnapshot else { return }
+        for idx in snap.editorItems.indices {
+            snap.editorItems[idx].isSelected = false
+        }
+        for idx in snap.modelEntries.indices {
+            snap.modelEntries[idx].isSelected = false
+        }
+        aiEditorModelSnapshot = snap
+    }
+
+    func executeSelectedAIItemsCleanup() async {
+        guard let snap = aiEditorModelSnapshot else { return }
+        let itemsToTrash = AIEditorAndModelScanner.resolveSafeTrashItems(from: snap)
+        guard !itemsToTrash.isEmpty else { return }
+
+        isExecutingCleanup = true
+        let count = itemsToTrash.count
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveItemsToTrash(
+                items: itemsToTrash,
+                targetName: "AI 编辑器旧插件与本地模型清理 (\(count) 项)",
+                bundleIdentifier: nil,
+                operationType: "AI 插件与大模型清理"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "AI 旧插件与模型文件已安全移入废纸篓")
+        await runAIEditorAndModelsScan()
     }
 
     // MARK: - 通用结果横幅提示

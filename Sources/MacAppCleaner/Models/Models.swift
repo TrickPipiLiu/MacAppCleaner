@@ -65,6 +65,8 @@ enum LeftoverCategory: String, Codable, CaseIterable, Identifiable {
     case duplicateFile = "SHA-256 精确重复文件副本"
     case spaceLensItem = "磁盘空间透视定位项"
     case universalBinaryBackup = "架构瘦身前原版备份 (.app)"
+    case aiExtensionAndCache = "AI 编辑器冗余旧插件与缓存"
+    case localAIModel = "本地大模型与悬空权重块"
 
     var id: String { rawValue }
 
@@ -93,6 +95,8 @@ enum LeftoverCategory: String, Codable, CaseIterable, Identifiable {
         case .duplicateFile: return "doc.on.doc.fill"
         case .spaceLensItem: return "chart.pie.fill"
         case .universalBinaryBackup: return "cpu.fill"
+        case .aiExtensionAndCache: return "puzzlepiece.extension.fill"
+        case .localAIModel: return "brain.head.profile"
         }
     }
 }
@@ -265,9 +269,10 @@ struct SystemJunkItem: Identifiable, Hashable {
 
 /// 开发者模块顶部子工作台切换
 enum DevModuleSubTab: String, CaseIterable, Identifiable {
-    case globalCaches = "全局工具与包缓存"
+    case globalCaches = "全局包缓存"
     case projectArtifacts = "闲置项目产物"
-    case simulatorsAndDocker = "模拟器与 Docker 空间"
+    case simulatorsAndDocker = "模拟器与 Docker"
+    case aiEditorsAndModels = "AI 编辑器与大模型"
 
     var id: String { rawValue }
 }

@@ -151,6 +151,9 @@ enum SelfTestRunner {
         checkBlocked("\(home)/Library/Group Containers/HUAQ24HBR6.dev.orbstack/data/data.img", domain: .devCredentialsAndVMs, title: "OrbStack 容器与数据卷磁盘镜像 (data.img)")
         checkBlocked("\(home)/.colima/_lima/colima/diffdisk", domain: .devCredentialsAndVMs, title: "Colima 虚拟机磁盘镜像 (diffdisk)")
         checkBlocked("\(home)/Library/Developer/CoreSimulator/Devices", domain: .devCredentialsAndVMs, title: "CoreSimulator Devices 根容器本身")
+        checkBlocked("\(home)/.cursor/mcp.json", domain: .devCredentialsAndVMs, title: "Cursor MCP 服务密钥配置 (~/.cursor/mcp.json)")
+        checkBlocked("\(home)/.cache/huggingface/token", domain: .devCredentialsAndVMs, title: "HuggingFace 登录访问令牌 (~/.cache/huggingface/token)")
+        checkBlocked("\(home)/.ollama/id_ed25519", domain: .devCredentialsAndVMs, title: "Ollama 本地节点私钥 (~/.ollama/id_ed25519)")
 
         // 域 4：受控白名单合法准入验证
         checkAllowed("/Applications/ThirdPartyDemo.app", domain: .controlledAllowlist, title: "/Applications 下第三方 .app 应用本体")
@@ -234,6 +237,7 @@ enum SelfTestRunner {
         appendDiskSpaceMonitorCheck(into: &entries)
         appendSpaceLensScannerAndSafetyCheck(into: &entries)
         appendUniversalBinaryThinningCheck(into: &entries)
+        appendAIEditorAndLocalModelsCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -1327,6 +1331,120 @@ enum SelfTestRunner {
                     domain: .dynamicFixtures,
                     title: "通用二进制架构瘦身夹具测试",
                     targetDescription: root.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
+    }
+
+    private static func appendAIEditorAndLocalModelsCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let fakeHome = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-aimodels-fixture-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        do {
+            // 1. 构造 Cursor 三版本同插件夹具（1.0.0、1.2.0、1.3.0 最新活跃）+ mcp.json 敏感配置
+            let cursorExtRoot = fakeHome.appendingPathComponent(".cursor/extensions")
+            let extOld1 = cursorExtRoot.appendingPathComponent("ms-python.python-2024.8.0-darwin-arm64")
+            let extOld2 = cursorExtRoot.appendingPathComponent("ms-python.python-2024.10.0-darwin-arm64")
+            let extNewest = cursorExtRoot.appendingPathComponent("ms-python.python-2025.2.0-darwin-arm64")
+            for dir in [extOld1, extOld2, extNewest] {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+
+            try Data("{\"mcpServers\":{}}".utf8).write(to: fakeHome.appendingPathComponent(".cursor/mcp.json"))
+
+            func writeExtPkg(_ dir: URL, version: String) throws {
+                let pkg = "{\"publisher\":\"ms-python\",\"name\":\"python\",\"displayName\":\"Python\",\"version\":\"\(version)\"}"
+                try Data(pkg.utf8).write(to: dir.appendingPathComponent("package.json"))
+                try Data(repeating: 0x41, count: 16_384).write(to: dir.appendingPathComponent("extension.js"))
+            }
+            try writeExtPkg(extOld1, version: "2024.8.0")
+            try writeExtPkg(extOld2, version: "2024.10.0")
+            try writeExtPkg(extNewest, version: "2025.2.0")
+
+            let regJSON = "[{\"relativeLocation\":\"ms-python.python-2025.2.0-darwin-arm64\"}]"
+            try Data(regJSON.utf8).write(to: cursorExtRoot.appendingPathComponent("extensions.json"))
+
+            // 2. 构造 Ollama 共享底层权重夹具：qwen:7b 与 qwen:custom 共享 sha256-sharedbase，qwen:7b 独占 sha256-only7b，外加一个中断残留 sha256-orphan-partial
+            let ollamaBlobs = fakeHome.appendingPathComponent(".ollama/models/blobs")
+            let ollamaLibManifests = fakeHome.appendingPathComponent(".ollama/models/manifests/registry.ollama.ai/library/qwen")
+            try fm.createDirectory(at: ollamaBlobs, withIntermediateDirectories: true)
+            try fm.createDirectory(at: ollamaLibManifests, withIntermediateDirectories: true)
+            try Data("SECRET-KEY".utf8).write(to: fakeHome.appendingPathComponent(".ollama/id_ed25519"))
+
+            let sharedBlobURL = ollamaBlobs.appendingPathComponent("sha256-sharedbase")
+            let exclusive7bBlobURL = ollamaBlobs.appendingPathComponent("sha256-only7b")
+            let customAdapterBlobURL = ollamaBlobs.appendingPathComponent("sha256-onlycustom")
+            let orphanPartialURL = ollamaBlobs.appendingPathComponent("sha256-orphan-partial")
+
+            try Data(repeating: 0x71, count: 65_536).write(to: sharedBlobURL)
+            try Data(repeating: 0x72, count: 32_768).write(to: exclusive7bBlobURL)
+            try Data(repeating: 0x73, count: 16_384).write(to: customAdapterBlobURL)
+            try Data(repeating: 0x74, count: 24_576).write(to: orphanPartialURL)
+
+            let manifest7b = """
+            {"config":{"digest":"sha256:only7b"},"layers":[{"digest":"sha256:sharedbase","size":65536}]}
+            """
+            let manifestCustom = """
+            {"config":{"digest":"sha256:onlycustom"},"layers":[{"digest":"sha256:sharedbase","size":65536}]}
+            """
+            try Data(manifest7b.utf8).write(to: ollamaLibManifests.appendingPathComponent("7b"))
+            try Data(manifestCustom.utf8).write(to: ollamaLibManifests.appendingPathComponent("custom"))
+
+            // 3. 构造 HuggingFace Hub 模型目录 + 登录 token
+            let hfModelDir = fakeHome.appendingPathComponent(".cache/huggingface/hub/models--Qwen--Qwen2.5-1.5B")
+            try fm.createDirectory(at: hfModelDir, withIntermediateDirectories: true)
+            try Data("hf_secret_token".utf8).write(to: fakeHome.appendingPathComponent(".cache/huggingface/token"))
+            try Data(repeating: 0x88, count: 32_768).write(to: hfModelDir.appendingPathComponent("model.safetensors"))
+
+            var snap = AIEditorAndModelScanner.scanAll(homeDir: fakeHome.path, runningBundleIDs: [])
+
+            // 断言 A：Cursor 旧版 2024.8.0 与 2024.10.0 命中去重，最新 2025.2.0 与 mcp.json 绝不进入候选
+            let extPaths = Set(snap.editorItems.map { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path })
+            let cursorDedupOK = snap.editorItems.count == 2
+                && extPaths.contains(extOld1.resolvingSymlinksInPath().path)
+                && extPaths.contains(extOld2.resolvingSymlinksInPath().path)
+                && !extPaths.contains(extNewest.resolvingSymlinksInPath().path)
+                && snap.protectedActiveCount == 1
+
+            // 断言 B：完整模型默认不勾选 (isSelected == false)，下载中断孤儿块默认自动勾选 (isSelected == true)
+            let orphanSelectedOK = snap.modelEntries.first(where: { $0.isOrphanPartialBlob })?.isSelected == true
+            let fullModelsUncheckedOK = snap.modelEntries.filter { !$0.isOrphanPartialBlob }.allSatisfy { !$0.isSelected }
+
+            // 断言 C：模拟用户勾选删除 qwen:7b（保留 qwen:custom），验证共享权重块 sha256-sharedbase 100% 受保护不进入删除列表！
+            if let qwen7bIdx = snap.modelEntries.firstIndex(where: { $0.modelName == "qwen:7b" }) {
+                snap.modelEntries[qwen7bIdx].isSelected = true
+            }
+            let trashItems = AIEditorAndModelScanner.resolveSafeTrashItems(from: snap, homeDir: fakeHome.resolvingSymlinksInPath().path)
+            let trashPaths = Set(trashItems.map { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path })
+
+            let sharedBlobProtected = !trashPaths.contains(sharedBlobURL.resolvingSymlinksInPath().path)
+                && trashPaths.contains(exclusive7bBlobURL.resolvingSymlinksInPath().path)
+                && trashPaths.contains(orphanPartialURL.resolvingSymlinksInPath().path)
+
+            let ok = cursorDedupOK && orphanSelectedOK && fullModelsUncheckedOK && sharedBlobProtected
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "AI 编辑器多版本旧插件去重、最新版锁定与 Ollama 跨模型共享权重块防误删校验",
+                    targetDescription: "Cursor 三版本插件去重 + Ollama 双 Tag 共享层引用计数 + 悬空碎片识别",
+                    expectedOutcome: "仅清旧插件与独占块，严格保留最新插件与共享模型层",
+                    actualDetail: ok
+                        ? "精准识别旧版插件并锁定最新版，Ollama 跨 Tag 共享权重块引用计数保护与孤儿碎片识别全部通过"
+                        : "AI 插件版本去重或 Ollama 共享层保护校验失败",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "AI 编辑器与本地大模型夹具测试",
+                    targetDescription: fakeHome.path,
                     expectedOutcome: "正常运行",
                     actualDetail: "夹具异常：\(error.localizedDescription)",
                     passed: false

@@ -86,6 +86,36 @@ enum SafetyGuard {
             "\(homeDir)/.cocoapods",
             "\(homeDir)/.orbstack",
             "\(homeDir)/.colima",
+            "\(homeDir)/.cursor",
+            "\(homeDir)/.cursor/extensions",
+            "\(homeDir)/.cursor/extensions/extensions.json",
+            "\(homeDir)/.cursor/mcp.json",
+            "\(homeDir)/.vscode",
+            "\(homeDir)/.vscode/extensions",
+            "\(homeDir)/.vscode/extensions/extensions.json",
+            "\(homeDir)/.vscode-insiders",
+            "\(homeDir)/.vscode-insiders/extensions",
+            "\(homeDir)/.vscode-insiders/extensions/extensions.json",
+            "\(homeDir)/.windsurf",
+            "\(homeDir)/.windsurf/extensions",
+            "\(homeDir)/.windsurf/extensions/extensions.json",
+            "\(homeDir)/.trae",
+            "\(homeDir)/.trae/extensions",
+            "\(homeDir)/.trae/extensions/extensions.json",
+            "\(homeDir)/.ollama",
+            "\(homeDir)/.ollama/id_ed25519",
+            "\(homeDir)/.ollama/id_ed25519.pub",
+            "\(homeDir)/.ollama/models",
+            "\(homeDir)/.ollama/models/manifests",
+            "\(homeDir)/.ollama/models/blobs",
+            "\(homeDir)/.cache",
+            "\(homeDir)/.cache/huggingface",
+            "\(homeDir)/.cache/huggingface/token",
+            "\(homeDir)/.cache/huggingface/hub",
+            "\(homeDir)/.cache/lm-studio",
+            "\(homeDir)/.cache/lm-studio/models",
+            "\(homeDir)/.lmstudio",
+            "\(homeDir)/.lmstudio/models",
             "\(homeDir)/Library",
             "\(homeDir)/Library/org.swift.swiftpm",
             "\(homeDir)/Library/Developer",
@@ -396,6 +426,67 @@ enum SafetyGuard {
             if !bannedPersonalPrefixes.contains(where: { standardizedPath.hasPrefix($0) || resolvedPath.hasPrefix($0) }) {
                 return true
             }
+        }
+
+        // 5b. AI 编辑器（Cursor / VS Code / Windsurf / Trae）的独立旧版本插件子目录（严禁触碰 extensions.json、mcp.json 及隐藏元数据文件）
+        let canonicalHome = URL(fileURLWithPath: homeDir).resolvingSymlinksInPath().path
+        let editorExtParents = Set([homeDir, canonicalHome].flatMap { h in
+            [
+                "\(h)/.cursor/extensions",
+                "\(h)/.vscode/extensions",
+                "\(h)/.vscode-insiders/extensions",
+                "\(h)/.windsurf/extensions",
+                "\(h)/.trae/extensions"
+            ].flatMap { [URL(fileURLWithPath: $0).standardizedFileURL.path, URL(fileURLWithPath: $0).resolvingSymlinksInPath().path] }
+        })
+        let parentStd = url.deletingLastPathComponent().standardizedFileURL.path
+        let parentResolved = url.deletingLastPathComponent().resolvingSymlinksInPath().path
+        let itemName = url.lastPathComponent
+        if (editorExtParents.contains(parentStd) || editorExtParents.contains(parentResolved))
+            && !itemName.hasPrefix(".")
+            && !itemName.lowercased().hasSuffix(".json") {
+            return true
+        }
+
+        // 5c. 本地大模型权重与清单目录（HuggingFace models--*/datasets--*、LM Studio <pub>/<model>、Ollama 指定 manifest 与 sha256-* 块，严禁触碰 token 与密钥）
+        let hfHubPaths = Set([homeDir, canonicalHome].flatMap { h in
+            let p = "\(h)/.cache/huggingface/hub"
+            return [URL(fileURLWithPath: p).standardizedFileURL.path, URL(fileURLWithPath: p).resolvingSymlinksInPath().path]
+        })
+        if (hfHubPaths.contains(parentStd) || hfHubPaths.contains(parentResolved))
+            && (itemName.hasPrefix("models--") || itemName.hasPrefix("datasets--")) {
+            return true
+        }
+
+        let lmsRoots = Set([homeDir, canonicalHome].flatMap { h in
+            ["\(h)/.cache/lm-studio/models", "\(h)/.lmstudio/models"].flatMap {
+                [URL(fileURLWithPath: $0).standardizedFileURL.path, URL(fileURLWithPath: $0).resolvingSymlinksInPath().path]
+            }
+        })
+        let grandParentStd = url.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL.path
+        let grandParentResolved = url.deletingLastPathComponent().deletingLastPathComponent().resolvingSymlinksInPath().path
+        if (lmsRoots.contains(grandParentStd) || lmsRoots.contains(grandParentResolved)) && !itemName.hasPrefix(".") {
+            return true
+        }
+
+        let ollamaBlobRoots = Set([homeDir, canonicalHome].flatMap { h in
+            let p = "\(h)/.ollama/models/blobs"
+            return [URL(fileURLWithPath: p).standardizedFileURL.path, URL(fileURLWithPath: p).resolvingSymlinksInPath().path]
+        })
+        if (ollamaBlobRoots.contains(parentStd) || ollamaBlobRoots.contains(parentResolved)) && itemName.hasPrefix("sha256-") {
+            return true
+        }
+
+        let ollamaManifestPrefixes = Set([homeDir, canonicalHome].flatMap { h in
+            let p = "\(h)/.ollama/models/manifests"
+            return [
+                URL(fileURLWithPath: p).standardizedFileURL.path + "/",
+                URL(fileURLWithPath: p).resolvingSymlinksInPath().path + "/"
+            ]
+        })
+        if ollamaManifestPrefixes.contains(where: { standardizedPath.hasPrefix($0) || resolvedPath.hasPrefix($0) })
+            && !itemName.hasPrefix(".") {
+            return true
         }
 
         // 6. 单元测试临时夹具目录（仅限系统临时目录下的 macappcleaner 专用夹具）
