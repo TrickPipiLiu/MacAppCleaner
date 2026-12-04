@@ -12,24 +12,31 @@ permissions:
 
 jobs:
   build-and-audit:
-    name: Build Release & Run 62 Safety Checks
+    name: Build Release & Run 64 Safety Checks
     runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build MacAppCleaner.app & execute safety self-tests
+      - name: Build MacAppCleaner.app & execute 64 safety self-tests
         run: |
           chmod +x scripts/build_app.sh scripts/build_dmg.sh
           ./scripts/build_app.sh
           codesign --verify --deep --strict dist/MacAppCleaner.app
 
-      - name: Package DMG with Applications symlink on version tag
+      - name: Package DMG & Novice-Friendly ZIP on version tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
+          GUIDE_NAME="首次打不开请点我（图文指南）.pdf"
+          ASSET_TMP="$(mktemp -d)"
+          swift scripts/generate_dmg_assets.swift "$ASSET_TMP/background.png" "$ASSET_TMP/$GUIDE_NAME"
+
+          # 1. 组装 DMG（不给无公证 DMG 添加 Ad-hoc 签名，防止 macOS 直接拦截 .dmg 挂载！）
           STAGE_DMG_DIR="$(mktemp -d)"
           ditto dist/MacAppCleaner.app "$STAGE_DMG_DIR/MacAppCleaner.app"
+          cp "$ASSET_TMP/$GUIDE_NAME" "$STAGE_DMG_DIR/$GUIDE_NAME"
           ln -s /Applications "$STAGE_DMG_DIR/Applications"
+          xattr -cr "$STAGE_DMG_DIR" 2>/dev/null || true
           hdiutil create \
             -volname "MacAppCleaner" \
             -srcfolder "$STAGE_DMG_DIR" \
@@ -37,14 +44,39 @@ jobs:
             -format UDZO \
             -imagekey zlib-level=9 \
             dist/MacAppCleaner.dmg
-          codesign --force --sign - dist/MacAppCleaner.dmg
-          shasum -a 256 dist/MacAppCleaner.dmg > dist/MacAppCleaner.dmg.sha256
 
-      - name: Upload GitHub Release assets
+          # 2. 同步组装免拦解压版 MacAppCleaner.zip（归档实用工具双击直接解压不弹拦截框）
+          ZIP_ROOT="$(mktemp -d)/MacAppCleaner"
+          mkdir -p "$ZIP_ROOT"
+          ditto dist/MacAppCleaner.app "$ZIP_ROOT/MacAppCleaner.app"
+          cp "$ASSET_TMP/$GUIDE_NAME" "$ZIP_ROOT/$GUIDE_NAME"
+          ln -s /Applications "$ZIP_ROOT/Applications"
+          xattr -cr "$ZIP_ROOT" 2>/dev/null || true
+          ditto -c -k --sequesterRsrc --keepParent "$ZIP_ROOT" dist/MacAppCleaner.zip
+
+          shasum -a 256 dist/MacAppCleaner.dmg > dist/MacAppCleaner.dmg.sha256
+          shasum -a 256 dist/MacAppCleaner.zip > dist/MacAppCleaner.zip.sha256
+
+      - name: Upload GitHub Release assets with Novice Guide
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
+          body: |
+            ### 📦 小白用户 30 秒傻瓜式安装指南（必看）
+
+            由于本软件为免费开源项目（未向苹果缴纳每年 $99 商业开发者证书年费），从浏览器下载后**首次打开**如果弹出「未打开 / Apple 无法验证」，请按下面 **3 步纯鼠标操作**即可（仅第一次需要，之后永久正常秒开）：
+
+            1. **优先推荐下载下方的 `MacAppCleaner.zip`**（双击即可直接解压出文件夹，不会拦截压缩包本身；也可下载 `MacAppCleaner.dmg`），将 **`MacAppCleaner`** 拖进 **`Applications`（应用程序）** 文件夹并双击打开。
+            2. 看到系统安全提示框时：**✅ 点击左边的「完成」**（**❌ 千万不要点右边的蓝色「移到废纸篓」**！）。
+            3. 点击屏幕左上角 ** 苹果图标 →「系统设置」→ 左侧「隐私与安全性」**，往下拉到最底部，点击 **「仍要打开」** 并验证开机密码或指纹即可！
+
+            > 💡 **一劳永逸快捷法（免去系统设置点按）**：将软件拖入「应用程序」后，按 `⌘ + 空格` 搜 **「终端」**，粘贴下面一行回车即可一键解除限制并自动打开：
+            > ```bash
+            > xattr -cr /Applications/MacAppCleaner.app && open /Applications/MacAppCleaner.app
+            > ```
           files: |
+            dist/MacAppCleaner.zip
             dist/MacAppCleaner.dmg
+            dist/MacAppCleaner.zip.sha256
             dist/MacAppCleaner.dmg.sha256

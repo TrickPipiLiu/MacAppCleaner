@@ -8,6 +8,9 @@ APP_NAME="MacAppCleaner"
 DIST_DIR="$ROOT_DIR/dist"
 FINAL_APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 
+# 可选环境变量：若配置了付费 Apple Developer ID Application 证书名称，自动启用 Hardened Runtime 正式签名（供公证零弹窗分发）
+SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
+
 SWIFTPM_CACHE="${TMPDIR:-/tmp}/macappcleaner-swiftpm-cache"
 MODULE_CACHE="${TMPDIR:-/tmp}/macappcleaner-clang-module-cache"
 mkdir -p "$SWIFTPM_CACHE" "$MODULE_CACHE" "$DIST_DIR"
@@ -40,11 +43,19 @@ printf "APPL????" > "$CONTENTS_DIR/PkgInfo"
 
 swift -module-cache-path "$MODULE_CACHE" "$ROOT_DIR/scripts/generate_icon.swift" "$RESOURCES_DIR/AppIcon.icns"
 
-echo "[4/4] 执行本地代码签名并原子替换输出产物..."
-codesign --force --deep --sign - "$STAGE_APP"
+echo "[4/4] 执行代码签名并原子替换输出产物..."
+xattr -cr "$STAGE_APP" 2>/dev/null || true
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  codesign --force --deep --sign - "$STAGE_APP"
+else
+  echo "   使用 Developer ID 正式签名: $SIGN_IDENTITY"
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$STAGE_APP"
+fi
 
 rm -rf "$FINAL_APP_BUNDLE"
 mv "$STAGE_APP" "$FINAL_APP_BUNDLE"
+touch "$DIST_DIR/.metadata_never_index"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$FINAL_APP_BUNDLE" 2>/dev/null || true
 rm -rf "$STAGE_DIR"
 
 echo ""
