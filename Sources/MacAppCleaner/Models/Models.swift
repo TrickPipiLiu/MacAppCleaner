@@ -64,6 +64,7 @@ enum LeftoverCategory: String, Codable, CaseIterable, Identifiable {
     case largeFile = "闲置大体积文件"
     case duplicateFile = "SHA-256 精确重复文件副本"
     case spaceLensItem = "磁盘空间透视定位项"
+    case universalBinaryBackup = "架构瘦身前原版备份 (.app)"
 
     var id: String { rawValue }
 
@@ -91,8 +92,18 @@ enum LeftoverCategory: String, Codable, CaseIterable, Identifiable {
         case .largeFile: return "doc.zipper"
         case .duplicateFile: return "doc.on.doc.fill"
         case .spaceLensItem: return "chart.pie.fill"
+        case .universalBinaryBackup: return "cpu.fill"
         }
     }
+}
+
+/// 应用通用二进制瘦身列表筛选模式
+enum UniversalThinFilterMode: String, CaseIterable, Identifiable {
+    case all = "全部双架构应用"
+    case eligibleOnly = "可安全瘦身"
+    case appStoreShielded = "App Store 自动保护"
+
+    var id: String { rawValue }
 }
 
 /// 大文件与重复文件子工作台

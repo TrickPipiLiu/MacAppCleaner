@@ -4,6 +4,7 @@ import AppKit
 
 enum SidebarSection: String, CaseIterable, Identifiable {
     case uninstaller = "应用连根卸载"
+    case universalThinning = "应用架构瘦身"
     case systemJunk = "日常垃圾清理"
     case spaceLens = "磁盘空间透视"
     case largeAndDuplicates = "大文件与重复去重"
@@ -19,6 +20,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .uninstaller: return "square.grid.2x2.fill"
+        case .universalThinning: return "cpu.fill"
         case .systemJunk: return "wand.and.stars"
         case .spaceLens: return "chart.pie.fill"
         case .largeAndDuplicates: return "doc.on.doc.fill"
@@ -34,6 +36,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .uninstaller: return "按本体 + 残留总体积排序"
+        case .universalThinning: return "剥离跨芯片冗余指令 · 支持还原"
         case .systemJunk: return "应用缓存 · 崩溃日志 · 残留安装包"
         case .spaceLens: return "交互式占比雷达 · 逐层下钻"
         case .largeAndDuplicates: return "冷门大文件 · SHA-256 精确去重"
@@ -203,6 +206,16 @@ final class AppViewModel: ObservableObject {
     @Published var pendingSpaceLensTrashNode: SpaceLensNode? = nil
     @Published var showSpaceLensTrashConfirm: Bool = false
     private var activeSpaceLensCancelBox: SpaceLensCancelBox? = nil
+
+    // 模块 1.3：通用二进制架构无损瘦身
+    @Published var universalCandidates: [UniversalThinCandidateApp] = []
+    @Published var universalSingleArchCount: Int = 0
+    @Published var universalFilterMode: UniversalThinFilterMode = .all
+    @Published var universalSearchQuery: String = ""
+    @Published var backupBeforeUniversalThin: Bool = true
+    @Published var isScanningUniversalApps: Bool = false
+    @Published var hasScannedUniversalAppsOnce: Bool = false
+    @Published var showUniversalThinConfirm: Bool = false
 
     let trashWatcher = TrashWatcher()
     let diskMonitor = DiskSpaceMonitor()
@@ -1741,6 +1754,114 @@ final class AppViewModel: ObservableObject {
         }
 
         presentCleanupOutcome(outcome, titlePrefix: "已将「\(target.name)」安全移入废纸篓")
+    }
+
+    // MARK: - 模块 1.3：通用二进制架构无损瘦身控制流
+
+    var filteredUniversalCandidates: [UniversalThinCandidateApp] {
+        let q = universalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return universalCandidates.filter { item in
+            switch universalFilterMode {
+            case .all:
+                break
+            case .eligibleOnly:
+                if item.isLocked { return false }
+            case .appStoreShielded:
+                if item.immunity != .appStoreProtected { return false }
+            }
+
+            guard !q.isEmpty else { return true }
+            return item.app.displayName.lowercased().contains(q)
+                || item.app.name.lowercased().contains(q)
+                || item.app.bundleIdentifier.lowercased().contains(q)
+        }
+    }
+
+    func runUniversalBinaryScan() async {
+        guard !isScanningUniversalApps else { return }
+        isScanningUniversalApps = true
+
+        let runningApps = NSWorkspace.shared.runningApplications
+        let runIDs = Set(runningApps.compactMap { $0.bundleIdentifier?.lowercased() })
+        let runPaths = Set(runningApps.compactMap { $0.bundleURL?.standardizedFileURL.path })
+
+        let report = await Task.detached(priority: .userInitiated) {
+            UniversalBinaryScanner.scanAllInstalledApps(
+                runningBundleIDs: runIDs,
+                runningBundlePaths: runPaths
+            )
+        }.value
+
+        universalCandidates = report.candidates
+        universalSingleArchCount = report.alreadySingleArchCount
+        hasScannedUniversalAppsOnce = true
+        isScanningUniversalApps = false
+    }
+
+    func toggleUniversalAppSelection(id: String) {
+        guard let idx = universalCandidates.firstIndex(where: { $0.id == id }),
+              !universalCandidates[idx].isLocked else { return }
+        universalCandidates[idx].isSelected.toggle()
+    }
+
+    func selectRecommendedUniversalApps() {
+        var updated = universalCandidates
+        for idx in updated.indices {
+            let item = updated[idx]
+            updated[idx].isSelected = (!item.isLocked && !item.isRunning && item.reclaimableBytes >= 5_000_000)
+        }
+        universalCandidates = updated
+    }
+
+    func deselectAllUniversalApps() {
+        var updated = universalCandidates
+        for idx in updated.indices {
+            updated[idx].isSelected = false
+        }
+        universalCandidates = updated
+    }
+
+    func executeSelectedUniversalThinning() async {
+        let chosen = universalCandidates.filter { $0.isSelected && !$0.isLocked }
+        guard !chosen.isEmpty else { return }
+
+        isExecutingCleanup = true
+        for cand in chosen where cand.isRunning {
+            await CleanerService.terminateRunningAppIfNeeded(cand.app)
+        }
+
+        let backupEnabled = backupBeforeUniversalThin
+        let outcome = await Task.detached(priority: .userInitiated) {
+            UniversalBinaryScanner.executeThinning(
+                candidates: chosen,
+                backupOriginalAppToTrash: backupEnabled
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        diskMonitor.refreshAsync()
+
+        if outcome.failedItems.isEmpty {
+            let backupNote = backupEnabled
+                ? "原版应用已通过 APFS 零拷贝备份至废纸篓（确认软件运行正常后清空废纸篓即可释放空间，也可随时在「清理审计日志」一键放回原处）。"
+                : "冗余跨芯片指令集已原地剥离，磁盘空间已立即释放。"
+            statusBanner = StatusBanner(
+                isWarning: false,
+                title: "已完成 \(outcome.succeededCount) 款应用无损架构瘦身（缩减 \(ByteFormatter.string(from: outcome.freedBytes))）",
+                detail: backupNote
+            )
+        } else {
+            let firstErr = outcome.failedItems.first?.reason ?? "部分应用未授权"
+            statusBanner = StatusBanner(
+                isWarning: true,
+                title: "架构瘦身完成 \(outcome.succeededCount) 款（跳过 \(outcome.failedItems.count) 款）",
+                detail: "累计缩减 \(ByteFormatter.string(from: outcome.freedBytes))；原因：\(firstErr)"
+            )
+        }
+
+        await runUniversalBinaryScan()
+        await loadInstalledApps()
     }
 
     // MARK: - 通用结果横幅提示

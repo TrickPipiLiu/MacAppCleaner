@@ -311,9 +311,14 @@ enum CleanerService {
                 failed.append((entry.originalPath, "该文件已不在废纸篓中（可能已清倒废纸篓或已手动移走）"))
                 continue
             }
-            guard !fm.fileExists(atPath: dstStd) else {
-                failed.append((entry.originalPath, "原位置已存在同名新文件，为防覆盖当前数据未自动替换"))
-                continue
+            let isUniversalBackupSwap = (entry.category == LeftoverCategory.universalBinaryBackup.rawValue)
+                && dstStd.lowercased().hasSuffix(".app")
+
+            if !isUniversalBackupSwap {
+                guard !fm.fileExists(atPath: dstStd) else {
+                    failed.append((entry.originalPath, "原位置已存在同名新文件，为防覆盖当前数据未自动替换"))
+                    continue
+                }
             }
 
             let dstParentURL = dstURL.deletingLastPathComponent()
@@ -321,7 +326,22 @@ enum CleanerService {
                 if !fm.fileExists(atPath: dstParentURL.path) {
                     try fm.createDirectory(at: dstParentURL, withIntermediateDirectories: true)
                 }
-                try fm.moveItem(at: srcURL, to: dstURL)
+
+                if isUniversalBackupSwap && fm.fileExists(atPath: dstStd) {
+                    // 原子回滚：先将瘦身后的 .app 移至同目录临时位，再把废纸篓中的原版双架构 .app 归位，成功后移除瘦身版
+                    let tempAsideURL = dstParentURL.appendingPathComponent(".macappcleaner-restore-swap-\(UUID().uuidString).app")
+                    try fm.moveItem(at: dstURL, to: tempAsideURL)
+                    do {
+                        try fm.moveItem(at: srcURL, to: dstURL)
+                        try? fm.removeItem(at: tempAsideURL)
+                    } catch {
+                        try? fm.moveItem(at: tempAsideURL, to: dstURL)
+                        throw error
+                    }
+                } else {
+                    try fm.moveItem(at: srcURL, to: dstURL)
+                }
+
                 restoredSet.insert(entry.trashedPath)
                 restoredBytes += entry.sizeBytes
                 if dstURL.pathExtension.lowercased() == "app" {
@@ -337,14 +357,25 @@ enum CleanerService {
         }
 
         if !privilegedRestoreQueue.isEmpty && allowAdminPrompt {
+            let discardStamp = Int(Date().timeIntervalSince1970)
             var shellLines: [String] = []
-            for entry in privilegedRestoreQueue {
+            for (idx, entry) in privilegedRestoreQueue.enumerated() {
                 let srcStd = URL(fileURLWithPath: entry.trashedPath).standardizedFileURL.path
                 let dstStd = URL(fileURLWithPath: entry.originalPath).standardizedFileURL.path
                 let parentStd = URL(fileURLWithPath: dstStd).deletingLastPathComponent().path
+                let isUniversalSwap = (entry.category == LeftoverCategory.universalBinaryBackup.rawValue)
+                    && dstStd.lowercased().hasSuffix(".app")
 
                 shellLines.append("/bin/mkdir -p -- \(shellEscape(parentStd))")
-                shellLines.append("/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd))")
+                if isUniversalSwap && fm.fileExists(atPath: dstStd) {
+                    let tempDiscard = "\(trashRootDir)/.thinned-replaced-\(discardStamp)-\(idx).app"
+                    shellLines.append("/bin/mv -f -- \(shellEscape(dstStd)) \(shellEscape(tempDiscard))")
+                    shellLines.append("/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd))")
+                    shellLines.append("/bin/rm -rf -- \(shellEscape(tempDiscard)) >/dev/null 2>&1 || true")
+                } else {
+                    shellLines.append("/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd))")
+                }
+
                 if dstStd.hasPrefix("/Library/LaunchDaemons/")
                     || dstStd.hasPrefix("/Library/LaunchAgents/")
                     || dstStd.hasPrefix("/Library/PrivilegedHelperTools/")

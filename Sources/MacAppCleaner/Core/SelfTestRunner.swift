@@ -233,6 +233,7 @@ enum SelfTestRunner {
         appendTrashPutBackRestoreCheck(into: &entries)
         appendDiskSpaceMonitorCheck(into: &entries)
         appendSpaceLensScannerAndSafetyCheck(into: &entries)
+        appendUniversalBinaryThinningCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -1129,6 +1130,203 @@ enum SelfTestRunner {
                     domain: .dynamicFixtures,
                     title: "磁盘空间透视雷达夹具测试",
                     targetDescription: lensRoot.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
+    }
+
+    private static func appendUniversalBinaryThinningCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-lipo-fixture-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+
+        func writeBE32(_ val: UInt32, into data: inout Data) {
+            var big = val.bigEndian
+            withUnsafeBytes(of: &big) { data.append(contentsOf: $0) }
+        }
+
+        // 构造合法的合成双架构 Mach-O Fat 文件（零依赖 clang / lipo 命令行工具，兼容未安装开发环境的普通用户电脑）
+        func buildSyntheticFatMachO(arm64Size: Int, x86Size: Int) -> Data {
+            let armOffset = 16_384
+            let x86Offset = armOffset + ((arm64Size + 16_383) / 16_384) * 16_384
+            let totalLen = x86Offset + x86Size
+
+            var header = Data()
+            writeBE32(0xcafe_babe, into: &header)
+            writeBE32(2, into: &header)
+            // Slice 0: arm64 (0x0100000c)
+            writeBE32(0x0100_000c, into: &header)
+            writeBE32(0, into: &header)
+            writeBE32(UInt32(armOffset), into: &header)
+            writeBE32(UInt32(arm64Size), into: &header)
+            writeBE32(14, into: &header)
+            // Slice 1: x86_64 (0x01000007)
+            writeBE32(0x0100_0007, into: &header)
+            writeBE32(3, into: &header)
+            writeBE32(UInt32(x86Offset), into: &header)
+            writeBE32(UInt32(x86Size), into: &header)
+            writeBE32(14, into: &header)
+
+            var blob = Data(repeating: 0, count: totalLen)
+            blob.replaceSubrange(0..<header.count, with: header)
+
+            // 填充真实 MH_MAGIC_64 小端头部 (CF FA ED FE) 与特征载荷
+            let mh64LE: [UInt8] = [0xCF, 0xFA, 0xED, 0xFE]
+            blob.replaceSubrange(armOffset..<(armOffset + 4), with: mh64LE)
+            for i in 4..<arm64Size { blob[armOffset + i] = 0xA6 }
+            blob.replaceSubrange(x86Offset..<(x86Offset + 4), with: mh64LE)
+            for i in 4..<x86Size { blob[x86Offset + i] = 0x86 }
+            return blob
+        }
+
+        do {
+            let mockTrash = root.appendingPathComponent(".Trash")
+            try fm.createDirectory(at: mockTrash, withIntermediateDirectories: true)
+
+            // 1. 验证同样以 0xCAFEBABE 开头的 Java .class 文件绝对不会被误识别为 Mach-O 通用二进制！
+            let javaClassURL = root.appendingPathComponent("FakeJava.class")
+            var fakeJava = Data(repeating: 0x55, count: 65_536)
+            fakeJava[0] = 0xCA; fakeJava[1] = 0xFE; fakeJava[2] = 0xBA; fakeJava[3] = 0xBE
+            fakeJava[4] = 0x00; fakeJava[5] = 0x00; fakeJava[6] = 0x00; fakeJava[7] = 0x02
+            try fakeJava.write(to: javaClassURL)
+            let javaRejected = (UniversalBinaryScanner.parseFatMachOSlices(atPath: javaClassURL.path) == nil)
+
+            // 2. 构造含主程序 + cdhash 框架 + 原始字节哈希封签资源的第三方 .app
+            let appURL = root.appendingPathComponent("DemoUniversal.app")
+            let macosDir = appURL.appendingPathComponent("Contents/MacOS")
+            let fwDir = appURL.appendingPathComponent("Contents/Frameworks")
+            let resDir = appURL.appendingPathComponent("Contents/Resources")
+            let sigDir = appURL.appendingPathComponent("Contents/_CodeSignature")
+            for dir in [macosDir, fwDir, resDir, sigDir] {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+
+            let mainExeURL = macosDir.appendingPathComponent("DemoUniversal")
+            let fwDylibURL = fwDir.appendingPathComponent("libcore.dylib")
+            let sealedResBinURL = resDir.appendingPathComponent("sealed_helper")
+
+            let fatPayload = buildSyntheticFatMachO(arm64Size: 400_000, x86Size: 500_000)
+            try fatPayload.write(to: mainExeURL)
+            try fatPayload.write(to: fwDylibURL)
+            try fatPayload.write(to: sealedResBinURL)
+
+            // CodeResources：libcore.dylib 使用 cdhash（允许瘦身），Resources/sealed_helper 使用原始字节 hash2（必须自动避让跳过！）
+            let codeResourcesDict: [String: Any] = [
+                "files2": [
+                    "Frameworks/libcore.dylib": ["cdhash": Data([0x01, 0x02, 0x03])],
+                    "Resources/sealed_helper": ["hash2": Data([0xAA, 0xBB, 0xCC])]
+                ]
+            ]
+            let crData = try PropertyListSerialization.data(fromPropertyList: codeResourcesDict, format: .xml, options: 0)
+            try crData.write(to: sigDir.appendingPathComponent("CodeResources"))
+
+            let dummyIcon = NSImage(size: NSSize(width: 16, height: 16))
+            let installedDemo = InstalledApp(
+                id: appURL.standardizedFileURL.path,
+                name: "DemoUniversal",
+                localizedName: "DemoUniversal",
+                bundleIdentifier: "com.demo.universal",
+                version: "1.0",
+                executableName: "DemoUniversal",
+                bundleURL: appURL,
+                bundleSizeBytes: SafetyGuard.calculateSizeBytes(at: appURL),
+                lastModified: Date(),
+                teamIdentifier: "TEAM123456",
+                signingAuthority: "Developer ID Application: Demo",
+                isAppleProtected: false,
+                isInTrash: false,
+                icon: dummyIcon
+            )
+
+            // 3. 验证 App Store 签名应用自动豁免加锁
+            let masApp = InstalledApp(
+                id: "/Applications/MockMAS.app",
+                name: "MockMAS",
+                localizedName: "MockMAS",
+                bundleIdentifier: "com.demo.mas",
+                version: "1.0",
+                executableName: "MockMAS",
+                bundleURL: appURL,
+                bundleSizeBytes: installedDemo.bundleSizeBytes,
+                lastModified: Date(),
+                teamIdentifier: "TEAM123456",
+                signingAuthority: "Apple Mac OS Application Signing",
+                isAppleProtected: false,
+                isInTrash: false,
+                icon: dummyIcon
+            )
+            let masCand = UniversalBinaryScanner.inspectAppBundle(masApp, hostArch: .arm64)
+            let masLockedOK = (masCand?.immunity == .appStoreProtected) && (masCand?.isLocked == true) && (masCand?.isSelected == false)
+
+            // 4. 验证 CodeResources 封签识别与纯原生切片瘦身 + 一键备份原子回滚闭环
+            guard let cand = UniversalBinaryScanner.inspectAppBundle(installedDemo, hostArch: .arm64) else {
+                entries.append(
+                    SafetyCheckEntry(
+                        domain: .dynamicFixtures,
+                        title: "通用二进制无损架构瘦身夹具测试",
+                        targetDescription: appURL.path,
+                        expectedOutcome: "识别出双架构候选应用",
+                        actualDetail: "未能识别合成双架构 .app",
+                        passed: false
+                    )
+                )
+                return
+            }
+
+            let sealedSkippedOK = (cand.binaryEntries.count == 2) && (cand.skippedRawSealedCount == 1)
+            let origExeBytes = (try? Data(contentsOf: mainExeURL).count) ?? 0
+
+            let execRes = UniversalBinaryScanner.executeThinning(
+                candidates: [cand],
+                backupOriginalAppToTrash: true,
+                hostArch: .arm64,
+                trashRootDir: mockTrash.path,
+                allowAdminPrompt: false,
+                recordToHistory: false
+            )
+
+            let thinnedExeData = try Data(contentsOf: mainExeURL)
+            let untouchedSealedData = try Data(contentsOf: sealedResBinURL)
+            let thinnedOK = execRes.succeededCount == 1
+                && thinnedExeData.count == 400_000
+                && thinnedExeData.prefix(4) == Data([0xCF, 0xFA, 0xED, 0xFE])
+                && untouchedSealedData.count == origExeBytes
+
+            // 5. 测试从废纸篓原版备份「一键放回原处」原子覆盖回滚双架构原包
+            var rollbackOK = false
+            if let recEntries = execRes.record?.entries, !recEntries.isEmpty {
+                let restoreRes = CleanerService.restoreEntriesFromTrash(
+                    entries: recEntries,
+                    trashRootDir: mockTrash.path,
+                    allowAdminPrompt: false
+                )
+                let restoredExeBytes = (try? Data(contentsOf: mainExeURL).count) ?? 0
+                rollbackOK = (restoreRes.restoredCount == 1) && (restoredExeBytes == origExeBytes)
+            }
+
+            let ok = javaRejected && masLockedOK && sealedSkippedOK && thinnedOK && rollbackOK
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "通用二进制纯原生架构瘦身、Java 0xCAFEBABE 防误伤、CodeResources 封条避让与一键原版回滚校验",
+                    targetDescription: "纯 Swift Mach-O 切片 + 封签资源跳过 + App Store 免疫 + 废纸篓原版回滚",
+                    expectedOutcome: "零依赖 lipo 精准剥离冗余架构，保护签名并支持原子还原",
+                    actualDetail: ok
+                        ? "精准剥离非本机切片，100% 过滤 Java .class、避让封签资源、豁免商店应用并支持一键原版回滚"
+                        : "通用二进制瘦身或原版回滚校验未通过",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "通用二进制架构瘦身夹具测试",
+                    targetDescription: root.path,
                     expectedOutcome: "正常运行",
                     actualDetail: "夹具异常：\(error.localizedDescription)",
                     passed: false
