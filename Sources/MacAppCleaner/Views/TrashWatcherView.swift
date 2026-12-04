@@ -4,22 +4,38 @@ struct TrashWatcherView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var loginItemManager: LoginItemManager
     @ObservedObject private var watcher: TrashWatcher
+    @ObservedObject private var diskMonitor: DiskSpaceMonitor
 
     init(viewModel: AppViewModel, loginItemManager: LoginItemManager) {
         self.viewModel = viewModel
         self.loginItemManager = loginItemManager
         self.watcher = viewModel.trashWatcher
+        self.diskMonitor = viewModel.diskMonitor
     }
 
     var body: some View {
+        let snap = diskMonitor.snapshot
+        let health = diskMonitor.currentHealthLevel
+
         VStack(spacing: 0) {
             PageHeroHeader(
                 icon: watcher.isMonitoring ? "trash.circle.fill" : "trash.slash.circle.fill",
                 iconTone: watcher.isMonitoring ? .emerald : .slate,
-                title: "废纸篓实时监听与开机常驻",
-                subtitle: "将任意第三方 .app 拖进废纸篓时自动识别签名指纹并弹出残留清理面板（自动豁免版本覆盖升级）"
+                title: "菜单栏容量仪表盘与废纸篓守护",
+                subtitle: "实时监控启动盘可用空间与低空间通知预警，拖入第三方 .app 到废纸篓自动提醒清残留"
             ) {
                 HStack(spacing: 12) {
+                    Button {
+                        PermissionManager.openTrashInFinder()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("打开废纸篓")
+                        }
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+
                     Button {
                         viewModel.isManualTrashScanning = true
                         Task {
@@ -53,6 +69,107 @@ struct TrashWatcherView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    // 顶部全景磁盘容量仪表盘 + 低空间提醒配置卡片
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack(spacing: 20) {
+                            DiskUsageRingGauge(
+                                usedRatio: snap.usedRatio,
+                                healthLevel: health,
+                                diameter: 76,
+                                lineWidth: 8
+                            )
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 8) {
+                                    Text(snap.volumeName)
+                                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                                        .foregroundStyle(AppTheme.textPrimary)
+
+                                    StatusTagPill(
+                                        text: health.badgeText,
+                                        icon: health == .healthy ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                                        tone: healthTone(health)
+                                    )
+                                }
+
+                                HStack(alignment: .firstTextBaseline, spacing: 14) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                        Text("剩余可用")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(AppTheme.textSecondary)
+                                        Text(ByteFormatter.string(from: snap.availableImportantBytes))
+                                            .font(.system(size: 18, weight: .bold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundStyle(health == .critical ? AppTheme.danger : (health == .caution ? AppTheme.ochre : AppTheme.brand))
+                                    }
+
+                                    Text("已用 \(ByteFormatter.string(from: snap.usedBytes)) / 总计 \(ByteFormatter.string(from: snap.totalBytes))")
+                                        .font(.system(size: 12))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.textSecondary)
+
+                                    Text("废纸篓 \(snap.trashItemCount) 项 (\(ByteFormatter.string(from: snap.trashBytes)))")
+                                        .font(.system(size: 12))
+                                        .monospacedDigit()
+                                        .foregroundStyle(snap.trashBytes > 0 ? AppTheme.ochre : AppTheme.textTertiary)
+                                }
+
+                                Text(snap.purgeableBytes >= 500_000_000
+                                     ? "数据口径与 macOS「系统设置 → 储存空间」一致（含系统可自动释放弹性空间 \(ByteFormatter.string(from: snap.purgeableBytes))，每 60 秒静默校准）"
+                                     : "数据口径与 macOS「系统设置 → 储存空间」一致（每 60 秒及清理/倾倒废纸篓后自动静默校准）")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(AppTheme.textTertiary)
+                            }
+
+                            Spacer()
+
+                            Button {
+                                diskMonitor.refreshAsync()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                    Text(diskMonitor.isRefreshing ? "校准中..." : "刷新容量")
+                                }
+                            }
+                            .buttonStyle(SubtleSecondaryButtonStyle())
+                            .disabled(diskMonitor.isRefreshing)
+                        }
+
+                        Rectangle()
+                            .fill(AppTheme.dividerLine)
+                            .frame(height: 1)
+
+                        HStack(spacing: 20) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "bell.badge.fill")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(diskMonitor.lowSpaceThreshold == .disabled ? AppTheme.textTertiary : AppTheme.brand)
+
+                                Text("低空间系统通知提醒阈值：")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+
+                                Picker("", selection: $diskMonitor.lowSpaceThreshold) {
+                                    ForEach(LowSpaceThreshold.allCases) { option in
+                                        Text(option.label).tag(option)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .frame(width: 165)
+                            }
+
+                            Spacer()
+
+                            Toggle("在右上角菜单栏图标旁直接显示剩余容量", isOn: $diskMonitor.showAvailableInMenuBar)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .tint(AppTheme.brand)
+                        }
+                    }
+                    .elevatedCard(padding: 18, cornerRadius: 14)
+
                     // 双列常驻配置仪表盘卡片
                     HStack(alignment: .top, spacing: 16) {
                         // 左卡：SMAppService 开机自启
@@ -77,7 +194,7 @@ struct TrashWatcherView: View {
                                             tone: loginBadgeTone
                                         )
                                     }
-                                    Text("随 macOS 登录自动启动后台监听，无需每次手动打开")
+                                    Text("随 macOS 登录自动启动菜单栏容量盘与废纸篓监听")
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(AppTheme.textSecondary)
                                 }
@@ -150,7 +267,7 @@ struct TrashWatcherView: View {
                                     Text("菜单栏静默守护与窗口行为")
                                         .font(.system(size: 13.5, weight: .bold))
                                         .foregroundStyle(AppTheme.textPrimary)
-                                    Text("零打扰工作流，仅在检测到卸载动作时自动唤醒弹窗")
+                                    Text("点开右上角图标即看磁盘仪表盘，卸载拖入自动唤醒")
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(AppTheme.textSecondary)
                                 }
@@ -252,6 +369,7 @@ struct TrashWatcherView: View {
         }
         .background(AppTheme.canvasBackground)
         .onAppear {
+            diskMonitor.refreshAsync()
             loginItemManager.refreshStatus()
         }
     }
@@ -261,6 +379,14 @@ struct TrashWatcherView: View {
         case .enabled: return .emerald
         case .requiresSystemApproval: return .amber
         case .disabled, .unavailableNotInApplications: return .slate
+        }
+    }
+
+    private func healthTone(_ level: DiskHealthLevel) -> SemanticTone {
+        switch level {
+        case .healthy:  return .emerald
+        case .caution:  return .amber
+        case .critical: return .crimson
         }
     }
 }

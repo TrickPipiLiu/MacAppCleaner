@@ -323,7 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func isMainConsoleWindow(_ window: NSWindow) -> Bool {
         let className = String(describing: type(of: window))
-        if className.contains("StatusBar") || className.contains("MenuBar") || className.contains("Popup") {
+        if className.contains("StatusBar") || className.contains("MenuBar") || className.contains("Popup") || className.contains("Popover") || className.contains("Panel") {
             return false
         }
         return window.canBecomeMain && window.styleMask.contains(.resizable)
@@ -344,9 +344,12 @@ struct MacAppCleanerApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1240, height: 800)
 
-        MenuBarExtra("MacAppCleaner", systemImage: viewModel.trashWatcher.isMonitoring ? "sparkles.tv.fill" : "trash.slash") {
+        MenuBarExtra {
             MenuBarContentView(viewModel: viewModel, loginItemManager: loginItemManager)
+        } label: {
+            MenuBarStatusLabelView(watcher: viewModel.trashWatcher, diskMonitor: viewModel.diskMonitor)
         }
+        .menuBarExtraStyle(.window)
     }
 }
 

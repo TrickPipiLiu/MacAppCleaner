@@ -85,58 +85,18 @@ struct MainWindowView: View {
 
                 Spacer(minLength: 8)
 
-                // 底部圆角安全运行状态舱
-                VStack(alignment: .leading, spacing: 8) {
-                    Button {
+                // 底部圆角容量与安全运行状态舱
+                SidebarBottomStatusPod(
+                    diskMonitor: viewModel.diskMonitor,
+                    watcher: viewModel.trashWatcher,
+                    loginItemManager: loginItemManager,
+                    onTapDisk: {
+                        viewModel.selectedSection = .trashMonitor
+                    },
+                    onTapSafety: {
                         viewModel.selectedSection = .safetyAudit
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.shield.fill")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(AppTheme.sage)
-                            Text("双向白名单防线已开启")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.textPrimary)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(AppTheme.textTertiary)
-                        }
                     }
-                    .buttonStyle(.plain)
-
-                    Rectangle()
-                        .fill(AppTheme.dividerLine)
-                        .frame(height: 1)
-
-                    HStack(spacing: 7) {
-                        Circle()
-                            .fill(viewModel.trashWatcher.isMonitoring ? AppTheme.sage : AppTheme.ochre)
-                            .frame(width: 6.5, height: 6.5)
-                        Text(viewModel.trashWatcher.isMonitoring ? "废纸篓监听运行中" : "废纸篓监听已暂停")
-                            .font(.system(size: 11))
-                            .foregroundStyle(AppTheme.textSecondary)
-                        Spacer()
-                    }
-
-                    HStack(spacing: 7) {
-                        Circle()
-                            .fill(loginItemManager.autoStartState == .enabled ? AppTheme.sage : AppTheme.textTertiary.opacity(0.5))
-                            .frame(width: 6.5, height: 6.5)
-                        Text(loginItemManager.autoStartState.statusText)
-                            .font(.system(size: 11))
-                            .foregroundStyle(AppTheme.textSecondary)
-                            .lineLimit(1)
-                        Spacer()
-                    }
-                }
-                .padding(12)
-                .background(AppTheme.cardSurface)
-                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(AppTheme.borderSubtle, lineWidth: 1)
-                }
+                )
                 .padding(.horizontal, 12)
                 .padding(.bottom, 14)
             }
@@ -352,6 +312,104 @@ private struct CleanupStatusToast: View {
             Rectangle()
                 .fill(toneColor.opacity(0.20))
                 .frame(height: 1)
+        }
+    }
+}
+
+private struct SidebarBottomStatusPod: View {
+    @ObservedObject var diskMonitor: DiskSpaceMonitor
+    @ObservedObject var watcher: TrashWatcher
+    @ObservedObject var loginItemManager: LoginItemManager
+    let onTapDisk: () -> Void
+    let onTapSafety: () -> Void
+
+    var body: some View {
+        let snap = diskMonitor.snapshot
+        let health = diskMonitor.currentHealthLevel
+        let barTint: Color = {
+            switch health {
+            case .healthy:  return AppTheme.brand
+            case .caution:  return AppTheme.ochre
+            case .critical: return AppTheme.danger
+            }
+        }()
+
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onTapDisk) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: health == .critical ? "externaldrive.fill.badge.exclamationmark" : "internaldrive.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(barTint)
+                        Text(snap.volumeName)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text("剩 \(snap.compactAvailableText)")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(barTint)
+                    }
+
+                    ProportionalVolumeBar(
+                        value: snap.usedBytes,
+                        maxTotal: max(1, snap.totalBytes),
+                        tint: barTint
+                    )
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("点击配置菜单栏磁盘仪表盘与低空间预警")
+
+            Rectangle()
+                .fill(AppTheme.dividerLine)
+                .frame(height: 1)
+
+            Button(action: onTapSafety) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppTheme.sage)
+                    Text("双向白名单防线已开启")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(AppTheme.textTertiary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(watcher.isMonitoring ? AppTheme.sage : AppTheme.ochre)
+                    .frame(width: 6.5, height: 6.5)
+                Text(watcher.isMonitoring ? "废纸篓监听运行中" : "废纸篓监听已暂停")
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppTheme.textSecondary)
+                Spacer()
+            }
+
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(loginItemManager.autoStartState == .enabled ? AppTheme.sage : AppTheme.textTertiary.opacity(0.5))
+                    .frame(width: 6.5, height: 6.5)
+                Text(loginItemManager.autoStartState.statusText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
+                Spacer()
+            }
+        }
+        .padding(12)
+        .background(AppTheme.cardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(AppTheme.borderSubtle, lineWidth: 1)
         }
     }
 }

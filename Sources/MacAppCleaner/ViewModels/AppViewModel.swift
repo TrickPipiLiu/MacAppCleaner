@@ -37,7 +37,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .developerCaches: return "包缓存 · 闲置工程 · 模拟器/Docker"
         case .orphans: return "清理已删软件遗留垃圾"
         case .daemonsAndReceipts: return "LaunchDaemons 与 .pkg"
-        case .trashMonitor: return "开机静默驻留与拖入弹窗"
+        case .trashMonitor: return "菜单栏容量盘 · 低空间预警 · 自启"
         case .safetyAudit: return "双向白名单与越界干跑测试"
         case .history: return "全部移入废纸篓可回溯"
         }
@@ -188,12 +188,16 @@ final class AppViewModel: ObservableObject {
     @Published var isManualTrashScanning: Bool = false
 
     let trashWatcher = TrashWatcher()
+    let diskMonitor = DiskSpaceMonitor()
 
     init() {
         refreshPermissionState()
         historyRecords = CleanerService.loadHistory()
         loadInitialProjectScanRoots()
         loadInitialLargeDupScanRoots()
+        trashWatcher.onTrashDirectoryChanged = { [weak self] in
+            self?.diskMonitor.refreshAsync()
+        }
         trashWatcher.startMonitoring()
 
         NotificationCenter.default.addObserver(
@@ -203,6 +207,7 @@ final class AppViewModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshPermissionState()
+                self?.diskMonitor.refreshAsync()
                 LoginItemManager.shared.refreshStatus()
             }
         }
@@ -1479,6 +1484,7 @@ final class AppViewModel: ObservableObject {
         }
 
         isRestoringHistory = false
+        diskMonitor.refreshAsync()
 
         if result.failedItems.isEmpty {
             statusBanner = StatusBanner(
@@ -1520,6 +1526,7 @@ final class AppViewModel: ObservableObject {
     // MARK: - 通用结果横幅提示
 
     private func presentCleanupOutcome(_ outcome: CleanupExecutionResult, titlePrefix: String) {
+        diskMonitor.refreshAsync()
         if outcome.failedItems.isEmpty {
             statusBanner = StatusBanner(
                 isWarning: false,

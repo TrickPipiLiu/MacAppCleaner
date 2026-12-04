@@ -22,6 +22,9 @@ final class TrashWatcher: ObservableObject {
     @Published var activeAlertEvent: TrashAppDetectionEvent?
     @Published var recentDetections: [TrashAppDetectionEvent] = []
 
+    /// 当 ~/.Trash 目录发生增删或倾倒变化时回调，驱动磁盘与废纸篓容量仪表盘秒级刷新
+    var onTrashDirectoryChanged: (() -> Void)?
+
     private var fileDescriptor: Int32 = -1
     private var dispatchSource: DispatchSourceFileSystemObject?
     private var debounceWorkItem: DispatchWorkItem?
@@ -120,6 +123,7 @@ final class TrashWatcher: ObservableObject {
             self.debounceWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 Task { @MainActor [weak self] in
+                    self?.onTrashDirectoryChanged?()
                     await self?.checkForNewlyTrashedApps()
                 }
             }

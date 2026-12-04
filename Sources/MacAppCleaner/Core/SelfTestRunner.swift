@@ -231,6 +231,7 @@ enum SelfTestRunner {
         appendTitleBarZoomGeometryCheck(into: &entries)
         appendMacAppStoreRecognitionCheck(into: &entries)
         appendTrashPutBackRestoreCheck(into: &entries)
+        appendDiskSpaceMonitorCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -904,5 +905,79 @@ enum SelfTestRunner {
                 )
             )
         }
+    }
+
+    private static func appendDiskSpaceMonitorCheck(into entries: inout [SafetyCheckEntry]) {
+        let snap = DiskSpaceMonitor.queryVolumeMetrics(includeTrashSizing: false)
+        let metricsValid = snap.totalBytes > 0
+            && snap.availableImportantBytes >= 0
+            && snap.usedBytes >= 0
+            && snap.usedRatio >= 0.0
+            && snap.usedRatio <= 1.0
+
+        let now = Date()
+        let disabledMuted = !DiskSpaceMonitor.shouldTriggerLowSpaceAlert(
+            availableBytes: 4_000_000_000,
+            threshold: .disabled,
+            lastAlertDate: nil,
+            lastAlertedThresholdGB: 0,
+            now: now
+        )
+        let plentyMuted = !DiskSpaceMonitor.shouldTriggerLowSpaceAlert(
+            availableBytes: 45_000_000_000,
+            threshold: .gb20,
+            lastAlertDate: nil,
+            lastAlertedThresholdGB: 0,
+            now: now
+        )
+        let breachFires = DiskSpaceMonitor.shouldTriggerLowSpaceAlert(
+            availableBytes: 14_500_000_000,
+            threshold: .gb20,
+            lastAlertDate: nil,
+            lastAlertedThresholdGB: 0,
+            now: now
+        )
+        let cooldownSuppressed = !DiskSpaceMonitor.shouldTriggerLowSpaceAlert(
+            availableBytes: 14_500_000_000,
+            threshold: .gb20,
+            lastAlertDate: now.addingTimeInterval(-1800),
+            lastAlertedThresholdGB: 20,
+            now: now
+        )
+        let afterCooldownFires = DiskSpaceMonitor.shouldTriggerLowSpaceAlert(
+            availableBytes: 14_500_000_000,
+            threshold: .gb20,
+            lastAlertDate: now.addingTimeInterval(-7 * 3600),
+            lastAlertedThresholdGB: 20,
+            now: now
+        )
+        let changedThresholdFires = DiskSpaceMonitor.shouldTriggerLowSpaceAlert(
+            availableBytes: 25_000_000_000,
+            threshold: .gb30,
+            lastAlertDate: now.addingTimeInterval(-600),
+            lastAlertedThresholdGB: 20,
+            now: now
+        )
+
+        let ok = metricsValid
+            && disabledMuted
+            && plentyMuted
+            && breachFires
+            && cooldownSuppressed
+            && afterCooldownFires
+            && changedThresholdFires
+
+        entries.append(
+            SafetyCheckEntry(
+                domain: .dynamicFixtures,
+                title: "菜单栏 APFS 实时容量采集与低空间预警 6 小时防骚扰冷却校验",
+                targetDescription: "volumeAvailableCapacityForImportantUsage 采集 + 阈值越界与冷却去重",
+                expectedOutcome: "真实容量准确且同档位 6 小时内不重复打扰",
+                actualDetail: ok
+                    ? "启动盘容量 (\(ByteFormatter.string(from: snap.availableImportantBytes)) 可用 / \(ByteFormatter.string(from: snap.totalBytes))) 采集准确，低空间预警与冷却抑制全部通过"
+                    : "磁盘容量采集或低空间通知冷却判定异常",
+                passed: ok
+            )
+        )
     }
 }

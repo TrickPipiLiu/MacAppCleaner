@@ -627,12 +627,28 @@ struct CleanupRecord: Identifiable, Codable {
 enum ByteFormatter {
     private static let formatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
-        f.allowedUnits = [.useBytes, .useKB, .useMB, .useGB]
+        f.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB]
         f.countStyle = .file
         return f
     }()
 
     static func string(from bytes: Int64) -> String {
         formatter.string(fromByteCount: max(0, bytes))
+    }
+
+    /// 供右上角菜单栏紧凑展示的容量文案（如 "162 GB" / "18.4 GB" / "1.2 TB"）
+    static func compactDiskString(from bytes: Int64) -> String {
+        let clamped = max(0, bytes)
+        let gb = Double(clamped) / 1_000_000_000.0
+        if gb >= 1000.0 {
+            return String(format: "%.2f TB", gb / 1000.0)
+        } else if gb >= 100.0 {
+            return String(format: "%.0f GB", gb)
+        } else if gb >= 1.0 {
+            return String(format: "%.1f GB", gb)
+        } else {
+            let mb = Double(clamped) / 1_000_000.0
+            return String(format: "%.0f MB", max(1.0, mb))
+        }
     }
 }
