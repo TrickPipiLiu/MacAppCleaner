@@ -30,7 +30,10 @@ enum CleanerService {
 
         let runningMatches = NSWorkspace.shared.runningApplications.filter { running in
             if let runID = running.bundleIdentifier?.lowercased() {
-                if SafetyGuard.protectedRunningProcessBundleIDs.contains(runID) || runID.hasPrefix("com.apple.") {
+                if SafetyGuard.protectedRunningProcessBundleIDs.contains(runID) {
+                    return false
+                }
+                if runID.hasPrefix("com.apple.") && !SafetyGuard.isRemovableAppleAppIdentifier(runID) {
                     return false
                 }
                 if !targetIDLower.isEmpty && runID == targetIDLower {

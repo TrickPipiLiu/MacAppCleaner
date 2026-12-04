@@ -48,14 +48,43 @@ enum PermissionManager {
         NSWorkspace.shared.activateFileViewerSelecting([bundleURL])
     }
 
-    /// 在 Finder 中打开用户废纸篓或定位指定路径
+    /// 直接打开系统「废纸篓」专属访达窗口（带右上角「清倒」栏，而非打开父级用户主目录）
+    static func openTrashInFinder() {
+        let homeURL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let trashURL = (try? FileManager.default.url(
+            for: .trashDirectory,
+            in: .userDomainMask,
+            appropriateFor: homeURL,
+            create: false
+        )) ?? URL(fileURLWithPath: "\(NSHomeDirectory())/.Trash", isDirectory: true)
+
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.open(trashURL, configuration: config) { _, error in
+            if error != nil {
+                DispatchQueue.main.async {
+                    let script = NSAppleScript(source: "tell application \"Finder\"\nopen trash\nactivate\nend tell")
+                    script?.executeAndReturnError(nil)
+                }
+            }
+        }
+    }
+
+    /// 在 Finder 中高亮定位指定文件；若目标是废纸篓本身或原文件已不在原位，则直接打开废纸篓窗口
     static func revealInFinder(path: String) {
         let url = URL(fileURLWithPath: path)
+        let stdPath = url.standardizedFileURL.path
+        let homeTrashStd = URL(fileURLWithPath: "\(NSHomeDirectory())/.Trash").standardizedFileURL.path
+
+        if stdPath == homeTrashStd || url.lastPathComponent == ".Trash" {
+            openTrashInFinder()
+            return
+        }
+
         if FileManager.default.fileExists(atPath: path) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } else {
-            let trashURL = URL(fileURLWithPath: "\(NSHomeDirectory())/.Trash")
-            NSWorkspace.shared.open(trashURL)
+            openTrashInFinder()
         }
     }
 }

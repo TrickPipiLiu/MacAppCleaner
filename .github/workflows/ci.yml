@@ -12,13 +12,13 @@ permissions:
 
 jobs:
   build-and-audit:
-    name: Build Release & Run 64 Safety Checks
+    name: Build Release & Run 65 Safety Checks
     runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build MacAppCleaner.app & execute 64 safety self-tests
+      - name: Build MacAppCleaner.app & execute 65 safety self-tests
         run: |
           chmod +x scripts/build_app.sh scripts/build_dmg.sh
           ./scripts/build_app.sh

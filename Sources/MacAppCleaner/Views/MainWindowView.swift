@@ -334,7 +334,7 @@ private struct CleanupStatusToast: View {
             Spacer()
 
             Button("打开废纸篓") {
-                PermissionManager.revealInFinder(path: "\(NSHomeDirectory())/.Trash")
+                PermissionManager.openTrashInFinder()
             }
             .buttonStyle(SubtleSecondaryButtonStyle())
 

@@ -39,13 +39,14 @@ enum CodeSignInspector {
             }
         }
 
-        let isApple: Bool = {
-            if let auth = authorityName {
-                if auth == "Software Signing" || auth.hasPrefix("Apple Mac OS Application Signing") {
-                    return true
-                }
+        // 注意：
+        // 1. "Software Signing" 是 macOS SIP 内置核心系统应用的签名，必须严格保护；
+        // 2. "Apple Mac OS Application Signing" 是 Mac App Store 商店分发证书（微信、钉钉、WPS、腾讯视频等所有商店下载应用均由此证书重签），绝不能误判为不可卸载系统组件！
+        let isAppleSystemProtected: Bool = {
+            if let auth = authorityName, auth == "Software Signing" {
+                return true
             }
-            if let id = identifier, SafetyGuard.isAppleProtectedIdentifier(id) {
+            if let id = identifier, SafetyGuard.isAppleProtectedIdentifier(id, signingAuthority: authorityName) {
                 return true
             }
             return false
@@ -55,7 +56,7 @@ enum CodeSignInspector {
             identifier: identifier,
             teamIdentifier: teamID,
             authorityName: authorityName,
-            isAppleSigned: isApple
+            isAppleSigned: isAppleSystemProtected
         )
     }
 }

@@ -26,7 +26,7 @@ struct CleanupHistoryView: View {
                 subtitle: "完整记录每一次移入废纸篓的原路径与目标路径；在清空系统废纸篓前，所有文件均可随时定位找回"
             ) {
                 Button {
-                    PermissionManager.revealInFinder(path: "\(NSHomeDirectory())/.Trash")
+                    PermissionManager.openTrashInFinder()
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "trash")

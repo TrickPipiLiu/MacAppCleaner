@@ -229,6 +229,7 @@ enum SelfTestRunner {
         appendLargeAndDuplicateFixtureChecks(into: &entries)
         appendPosixFtsSizingCheck(into: &entries)
         appendTitleBarZoomGeometryCheck(into: &entries)
+        appendMacAppStoreRecognitionCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -786,6 +787,44 @@ enum SelfTestRunner {
                 actualDetail: ok
                     ? "顶栏全高度 (5...84pt) 命中无死角，精准避让红黄绿与窗口缩放边，最大化与原位还原尺寸完全闭环"
                     : "顶栏命中几何或缩放还原断言失败",
+                passed: ok
+            )
+        )
+    }
+
+    private static func appendMacAppStoreRecognitionCheck(into entries: inout [SafetyCheckEntry]) {
+        let home = NSHomeDirectory()
+        // 1. 任何通过 Mac App Store 下载的第三方应用（证书为 Apple Mac OS Application Signing）绝不能误判为不可卸载系统组件
+        let masThirdPartyVisible = !SafetyGuard.isAppleProtectedIdentifier(
+            "com.tencent.xinWeChat",
+            signingAuthority: "Apple Mac OS Application Signing"
+        ) && !SafetyGuard.isAppleProtectedIdentifier(
+            "5ZSL2CJU2T.com.dingtalk.mac",
+            signingAuthority: "Apple Mac OS Application Signing"
+        )
+
+        // 2. 用户可自主删除的 Apple 商店独立大型应用（GarageBand / iMovie / Keynote / Pages / Numbers）应允许扫描与移入废纸篓
+        let removableAppleVisible = !SafetyGuard.isAppleProtectedIdentifier(
+            "com.apple.garageband10",
+            signingAuthority: "Apple Mac OS Application Signing"
+        ) && (SafetyGuard.rejectionReason(for: URL(fileURLWithPath: "/Applications/GarageBand.app"), homeDir: home) == nil)
+          && (SafetyGuard.rejectionReason(for: URL(fileURLWithPath: "\(home)/Library/Containers/com.apple.iWork.Keynote"), homeDir: home) == nil)
+
+        // 3. SIP 核心系统应用（Software Signing 或 com.apple.finder / com.apple.Safari）必须依然 100% 硬性拦截
+        let coreSystemStillLocked = SafetyGuard.isAppleProtectedIdentifier("com.apple.Safari", signingAuthority: "Software Signing")
+            && SafetyGuard.isAppleProtectedIdentifier("com.apple.finder")
+            && (SafetyGuard.rejectionReason(for: URL(fileURLWithPath: "\(home)/Library/Preferences/com.apple.finder.plist"), homeDir: home) != nil)
+
+        let ok = masThirdPartyVisible && removableAppleVisible && coreSystemStillLocked
+        entries.append(
+            SafetyCheckEntry(
+                domain: .dynamicFixtures,
+                title: "Mac App Store 商店应用（微信/钉钉/WPS/库乐队）防漏扫与 SIP 核心应用隔离校验",
+                targetDescription: "Apple Mac OS Application Signing 正常列出 vs Software Signing 严密保护",
+                expectedOutcome: "商店应用完整加载，核心系统组件零放行",
+                actualDetail: ok
+                    ? "精准区分 App Store 商店分发证书与 SIP 系统签名，完整加载所有商店应用且死守核心系统禁区"
+                    : "商店应用识别或核心系统保护断言异常",
                 passed: ok
             )
         )

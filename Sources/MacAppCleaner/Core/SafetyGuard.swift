@@ -199,12 +199,53 @@ enum SafetyGuard {
         "homebrew."
     ]
 
+    /// 用户可自主从 /Applications 卸载清理的 Apple 商店独立应用白名单（如 GarageBand、iMovie、Pages/Numbers/Keynote、Xcode、Final Cut Pro 等）
+    /// 核心系统应用（Finder、Safari、Mail、Notes、Messages、System Settings 等）绝不在此列表中，始终受硬性保护
+    static let removableAppleAppIdentifierPrefixes: [String] = [
+        "com.apple.garageband10",
+        "com.apple.imovieapp",
+        "com.apple.keynote",
+        "com.apple.iwork.keynote",
+        "com.apple.numbers",
+        "com.apple.iwork.numbers",
+        "com.apple.pages",
+        "com.apple.iwork.pages",
+        "com.apple.dt.xcode",
+        "com.apple.finalcut",
+        "com.apple.finalcuttrial",
+        "com.apple.logic10",
+        "com.apple.motionapp",
+        "com.apple.compressor",
+        "com.apple.mainstage3",
+        "com.apple.playgroundsmac",
+        "com.apple.testflight",
+        "com.apple.transporterapp",
+        "com.apple.wwdc-release"
+    ]
+
+    static func isRemovableAppleAppIdentifier(_ rawIdentifier: String) -> Bool {
+        var lower = rawIdentifier.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if lower.hasPrefix("group.") {
+            lower = String(lower.dropFirst("group.".count))
+        }
+        return removableAppleAppIdentifierPrefixes.contains { prefix in
+            lower == prefix
+                || lower == "\(prefix).plist"
+                || lower == "\(prefix).savedstate"
+                || lower == "\(prefix).binarycookies"
+                || lower.hasPrefix("\(prefix).")
+        }
+    }
+
     static func isAppleProtectedIdentifier(_ identifier: String, signingAuthority: String? = nil) -> Bool {
-        let lower = identifier.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        if lower.hasPrefix("com.apple.") || lower.hasPrefix("group.com.apple.") || lower.hasPrefix("systemgroup.com.apple.") {
+        if let authority = signingAuthority, authority == "Software Signing" {
             return true
         }
-        if let authority = signingAuthority, authority == "Software Signing" {
+        let lower = identifier.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if isRemovableAppleAppIdentifier(lower) {
+            return false
+        }
+        if lower.hasPrefix("com.apple.") || lower.hasPrefix("group.com.apple.") || lower.hasPrefix("systemgroup.com.apple.") {
             return true
         }
         return false
@@ -259,9 +300,10 @@ enum SafetyGuard {
             }
         }
 
-        // 拦截 Apple 原生系统命名空间条目
+        // 拦截 Apple 原生核心系统命名空间条目（放行明确白名单内的可卸载商店独立应用如 GarageBand / iMovie / Pages / Keynote）
         let lastComponent = url.lastPathComponent.lowercased()
-        if lastComponent.hasPrefix("com.apple.") || lastComponent.hasPrefix("group.com.apple.") || lastComponent.hasPrefix("systemgroup.com.apple.") {
+        if (lastComponent.hasPrefix("com.apple.") || lastComponent.hasPrefix("group.com.apple.") || lastComponent.hasPrefix("systemgroup.com.apple."))
+            && !isRemovableAppleAppIdentifier(lastComponent) {
             return "Apple 原生系统组件受保护"
         }
 

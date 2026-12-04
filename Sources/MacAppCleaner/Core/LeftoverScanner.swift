@@ -57,7 +57,6 @@ enum LeftoverScanner {
 
     /// 一次性采集全机 Library 目录树索引、Launchd Plist 目标与收据快照（耗时 < 25ms，供全量并发预扫共享只读访问）
     static func captureEnvironmentSnapshot(installedApps: [InstalledApp]) -> LeftoverEnvironmentSnapshot {
-        let fm = FileManager.default
         let home = NSHomeDirectory()
         let targets = standardTargets(home: home)
 
@@ -66,7 +65,7 @@ enum LeftoverScanner {
         var launchdExecMap: [String: String] = [:]
 
         for target in targets {
-            guard let children = try? fm.contentsOfDirectory(
+            guard let children = try? FileManager.default.contentsOfDirectory(
                 at: target.directory,
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
@@ -85,7 +84,7 @@ enum LeftoverScanner {
 
                 if (target.category == .appSupport || target.category == .caches || target.category == .logsAndCrash),
                    SafetyGuard.sharedVendorFolderNames.contains(itemLower) {
-                    if let subItems = try? fm.contentsOfDirectory(at: itemURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                    if let subItems = try? FileManager.default.contentsOfDirectory(at: itemURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
                         vendorSubMap[itemURL.path] = subItems.map { subURL in
                             let sLower = subURL.lastPathComponent.lowercased()
                             return (subURL, sLower, AppScanner.normalizeToken(sLower))
@@ -189,7 +188,6 @@ enum LeftoverScanner {
             )
         }
 
-        // 直接复用 AppScanner 已知的 bundleSizeBytes，彻底消除对数十万文件 .app 包的二次重复遍历！
         if includeAppBundleItself && !app.isInTrash {
             let knownSize: Int64? = app.bundleSizeBytes > 0 ? app.bundleSizeBytes : nil
             appendCandidate(
@@ -206,6 +204,29 @@ enum LeftoverScanner {
         let teamIDLower = app.teamIdentifier?.lowercased()
         let appBundlePathSlash = app.bundleURL.path + "/"
         let lastSegmentOfBundleID = bundleIDLower.split(separator: ".").last.map(String.init) ?? ""
+
+        // 兼容 App Store / 企业包前置 10 位 TeamID 的 Bundle ID（如 5ZSL2CJU2T.com.dingtalk.mac -> com.dingtalk.mac）及 iWork 套件容器别名
+        var candidateBundleIDs: [String] = []
+        if !bundleIDLower.isEmpty {
+            candidateBundleIDs.append(bundleIDLower)
+            let parts = bundleIDLower.split(separator: ".").map(String.init)
+            if parts.count >= 4, parts[0].count == 10, parts[0].allSatisfy({ $0.isLetter || $0.isNumber }) {
+                let stripped = parts.dropFirst().joined(separator: ".")
+                if !stripped.isEmpty {
+                    candidateBundleIDs.append(stripped)
+                }
+            }
+            switch bundleIDLower {
+            case "com.apple.keynote":
+                candidateBundleIDs.append("com.apple.iwork.keynote")
+            case "com.apple.pages":
+                candidateBundleIDs.append("com.apple.iwork.pages")
+            case "com.apple.numbers":
+                candidateBundleIDs.append("com.apple.iwork.numbers")
+            default:
+                break
+            }
+        }
 
         let otherHasSameTeam: Bool = {
             guard let tid = teamIDLower, !tid.isEmpty else { return false }
@@ -240,7 +261,7 @@ enum LeftoverScanner {
                 let itemURL = entry.url
                 let itemLower = entry.itemLower
 
-                // 1. 共享大厂父目录子项匹配（直接读取预索引内存列表）
+                // 1. 共享大厂父目录子项匹配
                 if let subList = bucket.vendorSubEntries[itemURL.path] {
                     guard !exactSafeNames.isEmpty else { continue }
                     let vendorDisplay = itemURL.lastPathComponent
@@ -294,24 +315,31 @@ enum LeftoverScanner {
                     continue
                 }
 
-                // 3. Bundle ID 与 Group Container 精确匹配
-                if !bundleIDLower.isEmpty {
-                    if itemLower == bundleIDLower
-                        || itemLower == "\(bundleIDLower).plist"
-                        || itemLower == "\(bundleIDLower).savedstate"
-                        || itemLower == "\(bundleIDLower).binarycookies"
-                        || itemLower.hasPrefix("\(bundleIDLower).") {
+                // 3. Bundle ID（含去 TeamID 前缀与套件容器别名）与 Group Container 精确匹配
+                if !candidateBundleIDs.isEmpty {
+                    var matchedExactID: String?
+                    for candID in candidateBundleIDs {
+                        if itemLower == candID
+                            || itemLower == "\(candID).plist"
+                            || itemLower == "\(candID).savedstate"
+                            || itemLower == "\(candID).binarycookies"
+                            || itemLower.hasPrefix("\(candID).") {
+                            matchedExactID = candID
+                            break
+                        }
+                    }
+                    if let hitID = matchedExactID {
                         appendCandidate(
                             url: itemURL,
                             category: bucket.category,
                             confidence: .exact,
-                            reason: "匹配应用唯一标识符 (\(bundleID))"
+                            reason: "匹配应用唯一标识符 (\(hitID))"
                         )
                         continue
                     }
 
                     if bucket.category == .groupContainers {
-                        if itemLower == "group.\(bundleIDLower)" || itemLower.hasPrefix("group.\(bundleIDLower).") {
+                        if candidateBundleIDs.contains(where: { itemLower == "group.\($0)" || itemLower.hasPrefix("group.\($0).") }) {
                             appendCandidate(
                                 url: itemURL,
                                 category: .groupContainers,
@@ -321,7 +349,7 @@ enum LeftoverScanner {
                             continue
                         }
                         if let tid = teamIDLower, !tid.isEmpty {
-                            if itemLower == "\(tid).\(bundleIDLower)" || itemLower.hasPrefix("\(tid).\(bundleIDLower).") {
+                            if candidateBundleIDs.contains(where: { itemLower == "\(tid).\($0)" || itemLower.hasPrefix("\(tid).\($0).") }) {
                                 appendCandidate(
                                     url: itemURL,
                                     category: .groupContainers,

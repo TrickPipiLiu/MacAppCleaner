@@ -28,7 +28,7 @@ enum AppScanner {
         var seenPaths = Set<String>()
 
         for rootDir in standardApplicationDirectories() {
-            collectAppBundles(in: rootDir, currentDepth: 0, maxDepth: 2, into: &foundURLs, seen: &seenPaths)
+            collectAppBundles(in: rootDir, currentDepth: 0, maxDepth: 3, into: &foundURLs, seen: &seenPaths)
         }
 
         guard !foundURLs.isEmpty else { return [] }
@@ -65,7 +65,7 @@ enum AppScanner {
         var seenPaths = Set<String>()
 
         for rootDir in standardApplicationDirectories() {
-            collectAppBundles(in: rootDir, currentDepth: 0, maxDepth: 2, into: &foundURLs, seen: &seenPaths)
+            collectAppBundles(in: rootDir, currentDepth: 0, maxDepth: 3, into: &foundURLs, seen: &seenPaths)
         }
 
         var results: [(String, String)] = []
@@ -87,7 +87,7 @@ enum AppScanner {
         return results
     }
 
-    /// 解析单个 .app 包元数据（支持正常应用及废纸篓内刚拖入的 .app）
+    /// 解析单个 .app 包元数据（优先读取访达本地化显示名如「微信」「WPS Office」，同时保留英文内部名供双语搜索）
     static func inspectSingleAppBundle(at bundleURL: URL, isInTrash: Bool) -> InstalledApp? {
         let fm = FileManager.default
         guard bundleURL.pathExtension.lowercased() == "app",
@@ -103,16 +103,26 @@ enum AppScanner {
         }
 
         let fallbackName = bundleURL.deletingPathExtension().lastPathComponent
-        let rawName = (plistDict["CFBundleName"] as? String) ?? fallbackName
-        let displayName = (plistDict["CFBundleDisplayName"] as? String)
-            ?? fm.displayName(atPath: bundleURL.path).replacingOccurrences(of: ".app", with: "")
+        let rawName = (plistDict["CFBundleDisplayName"] as? String)
+            ?? (plistDict["CFBundleName"] as? String)
+            ?? fallbackName
+
+        let finderDisplayRaw = fm.displayName(atPath: bundleURL.path)
+        let finderClean: String = {
+            if finderDisplayRaw.lowercased().hasSuffix(".app") {
+                return String(finderDisplayRaw.dropLast(4))
+            }
+            return finderDisplayRaw
+        }()
+        let displayName = finderClean.isEmpty ? rawName : finderClean
+
         let bundleID = (plistDict["CFBundleIdentifier"] as? String) ?? ""
         let shortVersion = (plistDict["CFBundleShortVersionString"] as? String)
             ?? (plistDict["CFBundleVersion"] as? String)
             ?? "未知版本"
         let executableName = plistDict["CFBundleExecutable"] as? String
 
-        // 快速预判系统目录下原生应用，免去对 /System 下系统应用做耗时包体积遍历
+        // 快速预判系统目录下原生核心应用，免去对 /System 下系统应用做耗时包体积遍历
         let stdPath = bundleURL.standardizedFileURL.path
         if stdPath.hasPrefix("/System/") || SafetyGuard.isAppleProtectedIdentifier(bundleID) {
             workspaceIconLock.lock()
