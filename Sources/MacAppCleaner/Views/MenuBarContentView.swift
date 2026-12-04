@@ -280,13 +280,15 @@ struct MenuBarContentView: View {
 
                 HStack(spacing: 7) {
                     MenuBarQuickActionTile(
-                        icon: "sparkles.tv",
-                        title: "排查废纸篓残留",
-                        subtitle: "检查已删 .app",
+                        icon: "chart.pie.fill",
+                        title: "磁盘空间透视",
+                        subtitle: "逐层定位大目录",
                         tint: AppTheme.sage
                     ) {
-                        jumpToMainSection(.trashMonitor) {
-                            _ = await watcher.scanExistingAppsInTrashNow()
+                        jumpToMainSection(.spaceLens) {
+                            if viewModel.spaceLensRootNode == nil {
+                                await viewModel.runSpaceLensScan()
+                            }
                         }
                     }
 

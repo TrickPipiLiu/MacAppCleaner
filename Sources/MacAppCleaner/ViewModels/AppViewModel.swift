@@ -5,6 +5,7 @@ import AppKit
 enum SidebarSection: String, CaseIterable, Identifiable {
     case uninstaller = "应用连根卸载"
     case systemJunk = "日常垃圾清理"
+    case spaceLens = "磁盘空间透视"
     case largeAndDuplicates = "大文件与重复去重"
     case developerCaches = "开发者缓存与项目瘦身"
     case orphans = "孤儿残留清理"
@@ -19,6 +20,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         switch self {
         case .uninstaller: return "square.grid.2x2.fill"
         case .systemJunk: return "wand.and.stars"
+        case .spaceLens: return "chart.pie.fill"
         case .largeAndDuplicates: return "doc.on.doc.fill"
         case .developerCaches: return "wrench.and.screwdriver.fill"
         case .orphans: return "sparkles.rectangle.stack.fill"
@@ -33,6 +35,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         switch self {
         case .uninstaller: return "按本体 + 残留总体积排序"
         case .systemJunk: return "应用缓存 · 崩溃日志 · 残留安装包"
+        case .spaceLens: return "交互式占比雷达 · 逐层下钻"
         case .largeAndDuplicates: return "冷门大文件 · SHA-256 精确去重"
         case .developerCaches: return "包缓存 · 闲置工程 · 模拟器/Docker"
         case .orphans: return "清理已删软件遗留垃圾"
@@ -186,6 +189,20 @@ final class AppViewModel: ObservableObject {
     @Published var showOrphansConfirm: Bool = false
     @Published var showServicesConfirm: Bool = false
     @Published var isManualTrashScanning: Bool = false
+
+    // 模块 1.6：磁盘空间透视雷达（交互式占比圆环与逐层下钻）
+    @Published var spaceLensPreset: SpaceLensPreset = .userHome
+    @Published var spaceLensCustomURL: URL? = nil
+    @Published var spaceLensRootNode: SpaceLensNode? = nil
+    @Published var spaceLensBreadcrumbIDs: [String] = []
+    @Published var spaceLensFocusedNodeID: String? = nil
+    @Published var isScanningSpaceLens: Bool = false
+    @Published var isDrillingSpaceLensSubfolder: Bool = false
+    @Published var spaceLensProgressFiles: Int = 0
+    @Published var spaceLensProgressBytes: Int64 = 0
+    @Published var pendingSpaceLensTrashNode: SpaceLensNode? = nil
+    @Published var showSpaceLensTrashConfirm: Bool = false
+    private var activeSpaceLensCancelBox: SpaceLensCancelBox? = nil
 
     let trashWatcher = TrashWatcher()
     let diskMonitor = DiskSpaceMonitor()
@@ -1523,6 +1540,209 @@ final class AppViewModel: ObservableObject {
         )
     }
 
+    // MARK: - 模块 1.6：磁盘空间透视雷达控制流
+
+    var spaceLensBreadcrumbNodes: [SpaceLensNode] {
+        guard let root = spaceLensRootNode else { return [] }
+        var chain: [SpaceLensNode] = [root]
+        var cursor = root
+        for targetID in spaceLensBreadcrumbIDs.dropFirst() {
+            if let next = cursor.children.first(where: { $0.id == targetID }) {
+                chain.append(next)
+                cursor = next
+            } else {
+                break
+            }
+        }
+        return chain
+    }
+
+    var currentSpaceLensFolder: SpaceLensNode? {
+        spaceLensBreadcrumbNodes.last
+    }
+
+    var focusedSpaceLensNode: SpaceLensNode? {
+        guard let folder = currentSpaceLensFolder else { return nil }
+        if let fID = spaceLensFocusedNodeID,
+           let matched = folder.children.first(where: { $0.id == fID }) {
+            return matched
+        }
+        return folder
+    }
+
+    func selectSpaceLensPreset(_ preset: SpaceLensPreset) {
+        if preset == .custom {
+            pickSpaceLensCustomFolder()
+            return
+        }
+        spaceLensPreset = preset
+        Task {
+            await runSpaceLensScan()
+        }
+    }
+
+    func pickSpaceLensCustomFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "选择要进行空间占比透视的文件夹"
+        panel.prompt = "开始透视分析"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.showsHiddenFiles = false
+
+        if panel.runModal() == .OK, let url = panel.url {
+            let std = url.standardizedFileURL
+            if let rejectReason = SpaceLensScanner.validateScanRoot(std) {
+                statusBanner = StatusBanner(
+                    isWarning: true,
+                    title: "不支持直接透视该系统目录",
+                    detail: rejectReason
+                )
+                return
+            }
+            spaceLensCustomURL = std
+            spaceLensPreset = .custom
+            Task {
+                await runSpaceLensScan()
+            }
+        }
+    }
+
+    func runSpaceLensScan() async {
+        guard let targetURL = spaceLensPreset.resolveURL(customURL: spaceLensCustomURL) else {
+            return
+        }
+        if let rejectReason = SpaceLensScanner.validateScanRoot(targetURL) {
+            statusBanner = StatusBanner(
+                isWarning: true,
+                title: "无法扫描目标路径",
+                detail: rejectReason
+            )
+            return
+        }
+
+        activeSpaceLensCancelBox?.cancel()
+        let cancelBox = SpaceLensCancelBox()
+        activeSpaceLensCancelBox = cancelBox
+
+        isScanningSpaceLens = true
+        spaceLensProgressFiles = 0
+        spaceLensProgressBytes = 0
+        spaceLensFocusedNodeID = nil
+
+        let scannedRoot = await Task.detached(priority: .userInitiated) { [weak self] () -> SpaceLensNode? in
+            SpaceLensScanner.scanDirectory(
+                at: targetURL,
+                maxTreeDepth: 5,
+                shouldCancel: { cancelBox.isCancelled },
+                progressHandler: { files, bytes in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.activeSpaceLensCancelBox === cancelBox else { return }
+                        self.spaceLensProgressFiles = files
+                        self.spaceLensProgressBytes = bytes
+                    }
+                }
+            )
+        }.value
+
+        guard activeSpaceLensCancelBox === cancelBox, !cancelBox.isCancelled else {
+            return
+        }
+
+        if let root = scannedRoot {
+            spaceLensRootNode = root
+            spaceLensBreadcrumbIDs = [root.id]
+            spaceLensFocusedNodeID = root.children.first?.id
+        }
+        isScanningSpaceLens = false
+    }
+
+    func drillIntoSpaceLensNode(_ node: SpaceLensNode) {
+        guard node.isNavigableDirectory else {
+            spaceLensFocusedNodeID = node.id
+            return
+        }
+
+        if node.isChildrenLoaded {
+            if !spaceLensBreadcrumbIDs.contains(node.id) {
+                spaceLensBreadcrumbIDs.append(node.id)
+            }
+            spaceLensFocusedNodeID = node.children.first?.id
+            return
+        }
+
+        // 超出初始 5 层预展开深度的深层目录：按需极速扫描后续 4 层并无缝嫁接回主树
+        guard !isDrillingSpaceLensSubfolder else { return }
+        isDrillingSpaceLensSubfolder = true
+        let targetURL = node.url
+        let targetID = node.id
+
+        Task {
+            let loadedSubtree = await Task.detached(priority: .userInitiated) {
+                SpaceLensScanner.scanDirectory(at: targetURL, maxTreeDepth: 4)
+            }.value
+
+            isDrillingSpaceLensSubfolder = false
+            if let loaded = loadedSubtree, let currentRoot = spaceLensRootNode {
+                spaceLensRootNode = SpaceLensScanner.graftingLoadedSubtree(loaded, into: currentRoot)
+                if !spaceLensBreadcrumbIDs.contains(targetID) {
+                    spaceLensBreadcrumbIDs.append(targetID)
+                }
+                spaceLensFocusedNodeID = loaded.children.first?.id
+            }
+        }
+    }
+
+    func navigateSpaceLensBreadcrumb(toIndex index: Int) {
+        guard index >= 0, index < spaceLensBreadcrumbIDs.count else { return }
+        spaceLensBreadcrumbIDs = Array(spaceLensBreadcrumbIDs.prefix(index + 1))
+        spaceLensFocusedNodeID = currentSpaceLensFolder?.children.first?.id
+    }
+
+    func stepUpSpaceLensParent() {
+        guard spaceLensBreadcrumbIDs.count > 1 else { return }
+        let exitedID = spaceLensBreadcrumbIDs.removeLast()
+        spaceLensFocusedNodeID = exitedID
+    }
+
+    func requestTrashSpaceLensNode(_ node: SpaceLensNode) {
+        let eligibility = SpaceLensScanner.trashEligibility(for: node)
+        guard eligibility.canTrash else {
+            statusBanner = StatusBanner(
+                isWarning: true,
+                title: "已启用防误删锁定保护",
+                detail: eligibility.explanation
+            )
+            return
+        }
+        pendingSpaceLensTrashNode = node
+        showSpaceLensTrashConfirm = true
+    }
+
+    func executeSpaceLensNodeTrash() async {
+        guard let target = pendingSpaceLensTrashNode else { return }
+        pendingSpaceLensTrashNode = nil
+        isExecutingCleanup = true
+
+        let outcome = await Task.detached(priority: .userInitiated) {
+            SpaceLensScanner.moveSpaceLensNodeToTrash(target)
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+
+        if outcome.succeededCount > 0, let root = spaceLensRootNode {
+            let updated = SpaceLensScanner.removingTrashedNode(targetID: target.id, from: root)
+            spaceLensRootNode = updated.updatedRoot
+            if spaceLensFocusedNodeID == target.id {
+                spaceLensFocusedNodeID = currentSpaceLensFolder?.children.first?.id
+            }
+        }
+
+        presentCleanupOutcome(outcome, titlePrefix: "已将「\(target.name)」安全移入废纸篓")
+    }
+
     // MARK: - 通用结果横幅提示
 
     private func presentCleanupOutcome(_ outcome: CleanupExecutionResult, titlePrefix: String) {
@@ -1541,5 +1761,22 @@ final class AppViewModel: ObservableObject {
                 detail: "释放 \(ByteFormatter.string(from: outcome.freedBytes))；原因提示：\(firstErr)"
             )
         }
+    }
+}
+
+private final class SpaceLensCancelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
     }
 }

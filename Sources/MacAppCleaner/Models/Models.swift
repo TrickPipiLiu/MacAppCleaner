@@ -63,6 +63,7 @@ enum LeftoverCategory: String, Codable, CaseIterable, Identifiable {
     case installerPackage = "下载目录残留安装镜像 (.dmg/.pkg)"
     case largeFile = "闲置大体积文件"
     case duplicateFile = "SHA-256 精确重复文件副本"
+    case spaceLensItem = "磁盘空间透视定位项"
 
     var id: String { rawValue }
 
@@ -89,6 +90,7 @@ enum LeftoverCategory: String, Codable, CaseIterable, Identifiable {
         case .installerPackage: return "opticaldiscdrive.fill"
         case .largeFile: return "doc.zipper"
         case .duplicateFile: return "doc.on.doc.fill"
+        case .spaceLensItem: return "chart.pie.fill"
         }
     }
 }

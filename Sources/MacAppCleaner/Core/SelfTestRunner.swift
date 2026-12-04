@@ -232,6 +232,7 @@ enum SelfTestRunner {
         appendMacAppStoreRecognitionCheck(into: &entries)
         appendTrashPutBackRestoreCheck(into: &entries)
         appendDiskSpaceMonitorCheck(into: &entries)
+        appendSpaceLensScannerAndSafetyCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -979,5 +980,160 @@ enum SelfTestRunner {
                 passed: ok
             )
         )
+    }
+
+    private static func appendSpaceLensScannerAndSafetyCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let lensRoot = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-spacelens-fixture-\(UUID().uuidString)")
+        let outsideDir = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-spacelens-ext-\(UUID().uuidString)")
+        defer {
+            try? fm.removeItem(at: lensRoot)
+            try? fm.removeItem(at: outsideDir)
+        }
+
+        do {
+            let folderA = lensRoot.appendingPathComponent("BigCacheDir/SubLayer")
+            let demoAppMacOS = lensRoot.appendingPathComponent("DemoTool.app/Contents/MacOS")
+            let downloadsDir = lensRoot.appendingPathComponent("Downloads")
+            try fm.createDirectory(at: folderA, withIntermediateDirectories: true)
+            try fm.createDirectory(at: demoAppMacOS, withIntermediateDirectories: true)
+            try fm.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+
+            try Data(repeating: 0x31, count: 131_072).write(to: folderA.appendingPathComponent("chunk1.bin"))
+            try Data(repeating: 0x32, count: 65_536).write(to: demoAppMacOS.appendingPathComponent("DemoTool"))
+            let movieURL = downloadsDir.appendingPathComponent("recording.mp4")
+            try Data(repeating: 0x33, count: 32_768).write(to: movieURL)
+            try Data(repeating: 0xEE, count: 8_192).write(to: lensRoot.appendingPathComponent(".DS_Store"))
+
+            // 外部 4MB 文件通过符号链接挂入，验证 FTS_PHYSICAL 零穿透
+            try Data(repeating: 0x77, count: 4_194_304).write(to: outsideDir.appendingPathComponent("external.iso"))
+            try fm.createSymbolicLink(
+                at: lensRoot.appendingPathComponent("ext-link"),
+                withDestinationURL: outsideDir
+            )
+
+            guard let tree = SpaceLensScanner.scanDirectory(at: lensRoot, maxTreeDepth: 4) else {
+                entries.append(
+                    SafetyCheckEntry(
+                        domain: .dynamicFixtures,
+                        title: "磁盘空间透视雷达层级树构建与防误删锁校验",
+                        targetDescription: lensRoot.path,
+                        expectedOutcome: "返回有效透视树",
+                        actualDetail: "SpaceLensScanner 返回 nil",
+                        passed: false
+                    )
+                )
+                return
+            }
+
+            // 1. 验证顶层按体积降序排列 (BigCacheDir > DemoTool.app > Downloads)，且软链外部 4MB 未穿透
+            let sortedDescOK = tree.children.count >= 3
+                && tree.children[0].name == "BigCacheDir"
+                && tree.children[1].name == "DemoTool.app"
+                && tree.sizeBytes >= 229_376
+                && tree.sizeBytes < 1_000_000
+
+            // 2. 验证 .app 包被识别为原子 .package，不展开内部 Contents/MacOS 防止用户误删应用半截可执行文件
+            let appLeafOK = tree.children[1].kind == .package && !tree.children[1].isNavigableDirectory
+
+            // 3. 验证树节点原位扣减回溯逻辑
+            let deductResult = SpaceLensScanner.removingTrashedNode(
+                targetID: tree.children[1].id,
+                from: tree
+            )
+            let deductOK = deductResult.removedBytes > 0
+                && deductResult.updatedRoot.sizeBytes == (tree.sizeBytes - deductResult.removedBytes)
+
+            // 4. 验证面向小白的防误删锁：拦截个人文件夹整包删除、拦截钥匙串与共享厂商父目录，放行纯缓存与独立常规文件
+            let home = lensRoot.path
+            let docsFolderNode = SpaceLensNode(
+                id: "\(home)/Documents/2026合同归档",
+                url: URL(fileURLWithPath: "\(home)/Documents/2026合同归档"),
+                name: "2026合同归档",
+                sizeBytes: 50_000_000,
+                kind: .directory,
+                directItemCount: 8,
+                children: [],
+                isChildrenLoaded: true
+            )
+            let keychainFileNode = SpaceLensNode(
+                id: "\(home)/Library/Keychains/login.keychain-db",
+                url: URL(fileURLWithPath: "\(home)/Library/Keychains/login.keychain-db"),
+                name: "login.keychain-db",
+                sizeBytes: 2_000_000,
+                kind: .file,
+                directItemCount: 0,
+                children: [],
+                isChildrenLoaded: true
+            )
+            let googleSharedDirNode = SpaceLensNode(
+                id: "\(home)/Library/Application Support/Google",
+                url: URL(fileURLWithPath: "\(home)/Library/Application Support/Google"),
+                name: "Google",
+                sizeBytes: 800_000_000,
+                kind: .directory,
+                directItemCount: 3,
+                children: [],
+                isChildrenLoaded: true
+            )
+            let pureCacheDirNode = SpaceLensNode(
+                id: "\(home)/Library/Caches/com.demo.cache",
+                url: URL(fileURLWithPath: "\(home)/Library/Caches/com.demo.cache"),
+                name: "com.demo.cache",
+                sizeBytes: 120_000_000,
+                kind: .directory,
+                directItemCount: 4,
+                children: [],
+                isChildrenLoaded: true
+            )
+            let regularMovieFileNode = SpaceLensNode(
+                id: movieURL.standardizedFileURL.path,
+                url: movieURL,
+                name: "recording.mp4",
+                sizeBytes: 32_768,
+                kind: .file,
+                directItemCount: 0,
+                children: [],
+                isChildrenLoaded: true
+            )
+
+            let docsLocked = !SpaceLensScanner.trashEligibility(for: docsFolderNode, homeDir: home).canTrash
+            let keychainLocked = !SpaceLensScanner.trashEligibility(for: keychainFileNode, homeDir: home).canTrash
+            let vendorLocked = !SpaceLensScanner.trashEligibility(for: googleSharedDirNode, homeDir: home).canTrash
+            let pureCacheSafe = SpaceLensScanner.trashEligibility(for: pureCacheDirNode, homeDir: home).canTrash
+            let movieFileAllowed = SpaceLensScanner.trashEligibility(for: regularMovieFileNode, homeDir: home).canTrash
+            let rootSlashBlocked = SpaceLensScanner.validateScanRoot(URL(fileURLWithPath: "/")) != nil
+
+            let ok = sortedDescOK && appLeafOK && deductOK
+                && docsLocked && keychainLocked && vendorLocked
+                && pureCacheSafe && movieFileAllowed && rootSlashBlocked
+
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "磁盘空间透视雷达单遍 fts_open 层级汇总、.app 原子包保护与个人目录防误删锁校验",
+                    targetDescription: "多级占比汇总 + 软链零穿透 + 个人文件夹/钥匙串/共享大厂目录硬加锁",
+                    expectedOutcome: "体积精确回溯排序，禁止整删个人目录且放行纯缓存与独立文件",
+                    actualDetail: ok
+                        ? "单遍 fts_open 层级占比与原位扣减精确无误，个人文件夹/钥匙串/Google共享父目录全部加锁保护"
+                        : "空间透视树构建或防误删准入锁校验异常",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "磁盘空间透视雷达夹具测试",
+                    targetDescription: lensRoot.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
     }
 }

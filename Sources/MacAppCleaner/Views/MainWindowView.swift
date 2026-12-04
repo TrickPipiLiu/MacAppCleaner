@@ -6,7 +6,7 @@ struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
 
     private let primarySections: [SidebarSection] = [
-        .uninstaller, .systemJunk, .largeAndDuplicates, .developerCaches, .orphans
+        .uninstaller, .systemJunk, .spaceLens, .largeAndDuplicates, .developerCaches, .orphans
     ]
 
     private let guardianSections: [SidebarSection] = [
@@ -117,6 +117,8 @@ struct MainWindowView: View {
                         AppUninstallerView(viewModel: viewModel)
                     case .systemJunk:
                         SystemJunkCleanerView(viewModel: viewModel)
+                    case .spaceLens:
+                        SpaceLensView(viewModel: viewModel)
                     case .largeAndDuplicates:
                         LargeAndDuplicateView(viewModel: viewModel)
                     case .developerCaches:
