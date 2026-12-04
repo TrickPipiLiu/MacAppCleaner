@@ -234,7 +234,15 @@ enum CleanerService {
         return "\"\(escaped)\""
     }
 
-    // MARK: - 历史审计记录读写
+    // MARK: - 历史审计记录读写与「一键放回原处」安全还原引擎
+
+    struct RestoreExecutionResult {
+        let restoredTrashPaths: Set<String>
+        let restoredCount: Int
+        let restoredBytes: Int64
+        let failedItems: [(path: String, reason: String)]
+        let restoredAnyAppBundle: Bool
+    }
 
     static func loadHistory() -> [CleanupRecord] {
         guard let data = try? Data(contentsOf: historyFileURL) else {
@@ -245,22 +253,135 @@ enum CleanerService {
         return (try? decoder.decode([CleanupRecord].self, from: data)) ?? []
     }
 
-    static func appendHistoryRecord(_ record: CleanupRecord) {
-        var current = loadHistory()
-        current.insert(record, at: 0)
-        if current.count > 200 {
-            current = Array(current.prefix(200))
-        }
+    static func saveHistory(_ records: [CleanupRecord]) {
+        let trimmed = records.count > 200 ? Array(records.prefix(200)) : records
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(current) {
+        if let data = try? encoder.encode(trimmed) {
             try? data.write(to: historyFileURL, options: .atomic)
         }
     }
 
+    static func appendHistoryRecord(_ record: CleanupRecord) {
+        var current = loadHistory()
+        current.insert(record, at: 0)
+        saveHistory(current)
+    }
+
     static func clearHistory() {
         try? FileManager.default.removeItem(at: historyFileURL)
+    }
+
+    /// 将废纸篓中的指定清理条目安全放回原处（严格校验源路径位于废纸篓、禁止覆盖同名新文件、必要时单次提权归位）
+    static func restoreEntriesFromTrash(
+        entries: [CleanupRecord.TrashedEntry],
+        trashRootDir: String = "\(NSHomeDirectory())/.Trash",
+        allowAdminPrompt: Bool = true
+    ) -> RestoreExecutionResult {
+        let fm = FileManager.default
+        let stdTrashPrefix = URL(fileURLWithPath: trashRootDir).standardizedFileURL.path + "/"
+
+        let coreBlockedRestorePrefixes = [
+            "/System/", "/usr/bin/", "/usr/sbin/", "/usr/lib/", "/bin/", "/sbin/", "/private/etc/", "/etc/", "/dev/"
+        ]
+
+        var restoredSet = Set<String>()
+        var restoredBytes: Int64 = 0
+        var restoredApp = false
+        var failed: [(String, String)] = []
+        var privilegedRestoreQueue: [CleanupRecord.TrashedEntry] = []
+
+        for entry in entries where entry.restoredAt == nil {
+            let srcURL = URL(fileURLWithPath: entry.trashedPath)
+            let dstURL = URL(fileURLWithPath: entry.originalPath)
+            let srcStd = srcURL.standardizedFileURL.path
+            let dstStd = dstURL.standardizedFileURL.path
+
+            guard srcStd.hasPrefix(stdTrashPrefix) else {
+                failed.append((entry.originalPath, "安全拦截：源文件路径不在废纸篓目录内 (\(srcStd))"))
+                continue
+            }
+            guard !dstStd.isEmpty, dstStd != "/",
+                  !coreBlockedRestorePrefixes.contains(where: { dstStd.hasPrefix($0) }) else {
+                failed.append((entry.originalPath, "安全拦截：目标路径位于系统核心只读区 (\(dstStd))"))
+                continue
+            }
+            guard fm.fileExists(atPath: srcStd) else {
+                failed.append((entry.originalPath, "该文件已不在废纸篓中（可能已清倒废纸篓或已手动移走）"))
+                continue
+            }
+            guard !fm.fileExists(atPath: dstStd) else {
+                failed.append((entry.originalPath, "原位置已存在同名新文件，为防覆盖当前数据未自动替换"))
+                continue
+            }
+
+            let dstParentURL = dstURL.deletingLastPathComponent()
+            do {
+                if !fm.fileExists(atPath: dstParentURL.path) {
+                    try fm.createDirectory(at: dstParentURL, withIntermediateDirectories: true)
+                }
+                try fm.moveItem(at: srcURL, to: dstURL)
+                restoredSet.insert(entry.trashedPath)
+                restoredBytes += entry.sizeBytes
+                if dstURL.pathExtension.lowercased() == "app" {
+                    restoredApp = true
+                }
+            } catch {
+                if allowAdminPrompt {
+                    privilegedRestoreQueue.append(entry)
+                } else {
+                    failed.append((entry.originalPath, error.localizedDescription))
+                }
+            }
+        }
+
+        if !privilegedRestoreQueue.isEmpty && allowAdminPrompt {
+            var shellLines: [String] = []
+            for entry in privilegedRestoreQueue {
+                let srcStd = URL(fileURLWithPath: entry.trashedPath).standardizedFileURL.path
+                let dstStd = URL(fileURLWithPath: entry.originalPath).standardizedFileURL.path
+                let parentStd = URL(fileURLWithPath: dstStd).deletingLastPathComponent().path
+
+                shellLines.append("/bin/mkdir -p -- \(shellEscape(parentStd))")
+                shellLines.append("/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd))")
+                if dstStd.hasPrefix("/Library/LaunchDaemons/")
+                    || dstStd.hasPrefix("/Library/LaunchAgents/")
+                    || dstStd.hasPrefix("/Library/PrivilegedHelperTools/")
+                    || dstStd.hasPrefix("/var/db/receipts/")
+                    || dstStd.hasPrefix("/private/var/db/receipts/") {
+                    shellLines.append("/usr/sbin/chown -Rh 0:0 -- \(shellEscape(dstStd)) >/dev/null 2>&1 || true")
+                }
+            }
+
+            let cmd = shellLines.joined(separator: " && ")
+            let scriptSrc = "do shell script \(appleScriptStringLiteral(cmd)) with administrator privileges"
+            var errDict: NSDictionary?
+            _ = NSAppleScript(source: scriptSrc)?.executeAndReturnError(&errDict)
+            let errMsg = (errDict?[NSAppleScript.errorMessage] as? String) ?? "管理员授权已取消或无写入权限"
+
+            for entry in privilegedRestoreQueue {
+                let dstStd = URL(fileURLWithPath: entry.originalPath).standardizedFileURL.path
+                let srcStd = URL(fileURLWithPath: entry.trashedPath).standardizedFileURL.path
+                if fm.fileExists(atPath: dstStd) && !fm.fileExists(atPath: srcStd) {
+                    restoredSet.insert(entry.trashedPath)
+                    restoredBytes += entry.sizeBytes
+                    if dstStd.lowercased().hasSuffix(".app") {
+                        restoredApp = true
+                    }
+                } else {
+                    failed.append((entry.originalPath, errMsg))
+                }
+            }
+        }
+
+        return RestoreExecutionResult(
+            restoredTrashPaths: restoredSet,
+            restoredCount: restoredSet.count,
+            restoredBytes: restoredBytes,
+            failedItems: failed,
+            restoredAnyAppBundle: restoredApp
+        )
     }
 
     /// 专供「大文件与重复文件」模块调用：仅在用户授权扫描目录内，将显式勾选的普通独立文件移入用户废纸篓（零提权、记录完整原路径）

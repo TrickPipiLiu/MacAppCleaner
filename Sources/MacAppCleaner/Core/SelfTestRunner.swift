@@ -230,6 +230,7 @@ enum SelfTestRunner {
         appendPosixFtsSizingCheck(into: &entries)
         appendTitleBarZoomGeometryCheck(into: &entries)
         appendMacAppStoreRecognitionCheck(into: &entries)
+        appendTrashPutBackRestoreCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -828,5 +829,80 @@ enum SelfTestRunner {
                 passed: ok
             )
         )
+    }
+
+    private static func appendTrashPutBackRestoreCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let sandboxRoot = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-restore-fixture-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: sandboxRoot) }
+
+        do {
+            let mockTrash = sandboxRoot.appendingPathComponent(".Trash")
+            let restoreTargetDir = sandboxRoot.appendingPathComponent("Library/Caches/com.demo.restore")
+            try fm.createDirectory(at: mockTrash, withIntermediateDirectories: true)
+
+            // 1. 正常原位还原（且自动重建已不存在的父级目录）
+            let trashedItem1 = mockTrash.appendingPathComponent("demo.cache")
+            let originalItem1 = restoreTargetDir.appendingPathComponent("demo.cache")
+            try Data("restored-ok".utf8).write(to: trashedItem1)
+
+            // 2. 防覆盖保护：原位置已存在新文件时严禁覆盖冲掉当前数据
+            let trashedItem2 = mockTrash.appendingPathComponent("conflict.plist")
+            let originalItem2 = sandboxRoot.appendingPathComponent("Preferences/conflict.plist")
+            try fm.createDirectory(at: originalItem2.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old-trashed".utf8).write(to: trashedItem2)
+            try Data("live-new-data".utf8).write(to: originalItem2)
+
+            // 3. 防伪造源路径越界：源路径不在 .Trash 内必须硬性拒绝移动
+            let outsideSource = sandboxRoot.appendingPathComponent("outside.txt")
+            let forgedDest = sandboxRoot.appendingPathComponent("hijacked.txt")
+            try Data("stay-put".utf8).write(to: outsideSource)
+
+            let testEntries: [CleanupRecord.TrashedEntry] = [
+                CleanupRecord.TrashedEntry(originalPath: originalItem1.path, trashedPath: trashedItem1.path, category: "缓存", sizeBytes: 11),
+                CleanupRecord.TrashedEntry(originalPath: originalItem2.path, trashedPath: trashedItem2.path, category: "偏好", sizeBytes: 11),
+                CleanupRecord.TrashedEntry(originalPath: forgedDest.path, trashedPath: outsideSource.path, category: "伪造", sizeBytes: 8)
+            ]
+
+            let res = CleanerService.restoreEntriesFromTrash(
+                entries: testEntries,
+                trashRootDir: mockTrash.path,
+                allowAdminPrompt: false
+            )
+
+            let restored1OK = res.restoredCount == 1
+                && fm.fileExists(atPath: originalItem1.path)
+                && !fm.fileExists(atPath: trashedItem1.path)
+            let noOverwrite2OK = (try? String(contentsOf: originalItem2, encoding: .utf8)) == "live-new-data"
+                && fm.fileExists(atPath: trashedItem2.path)
+            let forgedBlocked3OK = fm.fileExists(atPath: outsideSource.path)
+                && !fm.fileExists(atPath: forgedDest.path)
+
+            let ok = restored1OK && noOverwrite2OK && forgedBlocked3OK
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "审计日志「一键放回原处」自动归位、防覆盖同名新文件与源路径防越界校验",
+                    targetDescription: "正常归位 + 同名新文件零覆盖 + 非 .Trash 源路径拦截",
+                    expectedOutcome: "精准放回原处且严禁覆盖现存新数据",
+                    actualDetail: ok
+                        ? "单条/整批原位归位精准通过，自动保护同名新文件免覆盖并拦截非废纸篓伪造源路径"
+                        : "原位恢复夹具断言未通过",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "审计日志原位恢复夹具测试",
+                    targetDescription: sandboxRoot.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
     }
 }

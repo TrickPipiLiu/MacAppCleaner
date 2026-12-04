@@ -604,13 +604,14 @@ struct SystemServiceEntry: Identifiable, Hashable {
     }
 }
 
-/// 清理历史审计记录
+/// 清理历史审计记录（支持单条与整批一键原位还原状态持久化，向后兼容旧版 JSON）
 struct CleanupRecord: Identifiable, Codable {
     struct TrashedEntry: Codable, Hashable {
         let originalPath: String
         let trashedPath: String
         let category: String
         let sizeBytes: Int64
+        var restoredAt: Date? = nil
     }
 
     let id: UUID
@@ -619,7 +620,7 @@ struct CleanupRecord: Identifiable, Codable {
     let bundleIdentifier: String?
     let operationType: String
     let totalFreedBytes: Int64
-    let entries: [TrashedEntry]
+    var entries: [TrashedEntry]
 }
 
 /// 字节体积格式化辅助
