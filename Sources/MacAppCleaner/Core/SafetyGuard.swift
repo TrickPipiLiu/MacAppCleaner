@@ -308,6 +308,16 @@ enum SafetyGuard {
             return true
         }
 
+        // 2b. 下载目录顶层残留安装包：仅放行 ~/Downloads 直接子级（深度=1）且后缀严格为 .dmg 或 .pkg 的非符号链接安装包，严禁触碰任何个人文档、压缩包、图片或子目录
+        let downloadsRoot = URL(fileURLWithPath: "\(homeDir)/Downloads").standardizedFileURL.path
+        if url.deletingLastPathComponent().standardizedFileURL.path == downloadsRoot {
+            let isSymlink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+            let ext = url.pathExtension.lowercased()
+            if !isSymlink && (ext == "dmg" || ext == "pkg") {
+                return true
+            }
+        }
+
         // 3. /var/db/receipts 安装收据（仅允许 .plist 与 .bom 收据文件）
         let receiptPrefixes = ["/var/db/receipts/", "/private/var/db/receipts/"]
         if receiptPrefixes.contains(where: { standardizedPath.hasPrefix($0) || resolvedPath.hasPrefix($0) }) {
@@ -406,5 +416,112 @@ enum SafetyGuard {
             return true
         }
         return false
+    }
+
+    // MARK: - 用户显式授权的「大文件与重复文件」单文件级安全防线
+
+    /// 校验用户在大文件/重复文件模块中挂载的扫描根目录：严禁直接挂载系统区、主目录本身 (~) 或 ~/Library / ~/.ssh 等配置库
+    static func validateExplicitFileScanRoot(_ url: URL, homeDir: String = NSHomeDirectory()) -> String? {
+        let stdPath = url.standardizedFileURL.path
+        let stdHome = URL(fileURLWithPath: homeDir).standardizedFileURL.path
+
+        if stdPath.isEmpty || stdPath == "/" || stdPath == "/Users" || stdPath == "/Volumes" {
+            return "禁止直接挂载系统根级目录 (\(stdPath))"
+        }
+        if stdPath == stdHome {
+            return "禁止直接挂载整个用户主目录 (~)，请选择具体的子文件夹（如 ~/Downloads 或 ~/Movies）"
+        }
+
+        let bannedRoots: [String] = forbiddenPathPrefixes + [
+            "/Applications",
+            "/Library",
+            "/var",
+            "/private/var",
+            "\(stdHome)/Library",
+            "\(stdHome)/Applications",
+            "\(stdHome)/.Trash",
+            "\(stdHome)/.ssh",
+            "\(stdHome)/.gnupg",
+            "\(stdHome)/.aws",
+            "\(stdHome)/.kube",
+            "\(stdHome)/.npm",
+            "\(stdHome)/.nuget",
+            "\(stdHome)/.cocoapods"
+        ]
+
+        for banned in bannedRoots {
+            let clean = URL(fileURLWithPath: banned).standardizedFileURL.path
+            if stdPath == clean || stdPath.hasPrefix(clean + "/") {
+                return "禁止将系统、资源库或敏感凭证目录纳入大文件/重复文件扫描 (\(clean))"
+            }
+        }
+        return nil
+    }
+
+    /// 针对用户显式勾选的大文件/重复文件执行 6 层单文件安全校验（严禁目录、严禁软链、严禁 Bundle 包与 .git 内部对象）
+    static func rejectionReasonForUserExplicitFile(
+        for url: URL,
+        allowedScanRoots: [URL],
+        homeDir: String = NSHomeDirectory()
+    ) -> String? {
+        let stdPath = url.standardizedFileURL.path
+        let stdHome = URL(fileURLWithPath: homeDir).standardizedFileURL.path
+
+        if stdPath.isEmpty || stdPath == "/" {
+            return "根目录受硬性保护"
+        }
+
+        // 1. 校验扫描根目录本身合法且目标文件严格位于用户授权的扫描目录树内
+        let validRoots = allowedScanRoots.filter { validateExplicitFileScanRoot($0, homeDir: homeDir) == nil }
+        guard !validRoots.isEmpty else {
+            return "缺少合法的用户授权扫描根目录"
+        }
+        let resolvedPath = url.resolvingSymlinksInPath().path
+        let insideAllowedRoot = validRoots.contains { root in
+            let rootStd = root.standardizedFileURL.path
+            let rootResolved = root.resolvingSymlinksInPath().path
+            return (stdPath.hasPrefix(rootStd + "/") || resolvedPath.hasPrefix(rootResolved + "/"))
+        }
+        if !insideAllowedRoot {
+            return "目标文件不在用户显式授权的扫描目录范围内 (\(stdPath))"
+        }
+
+        // 2. 拦截系统禁区与 ~/Library / ~/.ssh / .git / node_modules 内部文件
+        for prefix in forbiddenPathPrefixes {
+            if stdPath == prefix || stdPath.hasPrefix(prefix + "/")
+                || resolvedPath == prefix || resolvedPath.hasPrefix(prefix + "/") {
+                return "命中系统保护禁区 (\(prefix))"
+            }
+        }
+
+        let bannedSubtrees = [
+            "\(stdHome)/Library/",
+            "\(stdHome)/.Trash/",
+            "\(stdHome)/.ssh/",
+            "\(stdHome)/.gnupg/",
+            "\(stdHome)/.aws/",
+            "\(stdHome)/.kube/"
+        ]
+        if bannedSubtrees.contains(where: { stdPath.hasPrefix($0) || resolvedPath.hasPrefix($0) }) {
+            return "禁止在大文件/重复文件模块中触碰资源库或密钥文件"
+        }
+
+        let pathComponents = Set(url.pathComponents.map { $0.lowercased() })
+        if !pathComponents.isDisjoint(with: [".git", ".svn", "node_modules", ".build"]) {
+            return "禁止直接删除版本控制库 (.git) 或构建依赖内部碎片文件"
+        }
+
+        // 3. 严格限制仅允许普通独立文件（禁止文件夹、禁止符号链接、禁止 .app / .photoslibrary 等 macOS 包目录）
+        guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]) else {
+            return "无法读取文件元数据属性"
+        }
+        if vals.isSymbolicLink == true {
+            return "禁止通过大文件/重复文件清理移除符号链接"
+        }
+        if vals.isDirectory == true || vals.isPackage == true || vals.isRegularFile != true {
+            return "仅允许移入独立常规文件，禁止移除文件夹或应用/照片图库包"
+        }
+
+        return nil
     }
 }

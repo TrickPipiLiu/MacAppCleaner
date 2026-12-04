@@ -134,6 +134,9 @@ enum SelfTestRunner {
         checkBlocked("\(home)/Library/Mail/V10/MailData/Envelope Index", domain: .userPrivacyAndCloud, title: "Apple Mail 本地邮件归档库")
         checkBlocked("\(home)/Library/Notes/NoteStore.sqlite", domain: .userPrivacyAndCloud, title: "Apple 备忘录本地数据库")
         checkBlocked("\(home)/.ssh/id_ed25519", domain: .userPrivacyAndCloud, title: "用户 SSH 私钥凭证 (~/.ssh)")
+        checkBlocked("\(home)/Downloads", domain: .userPrivacyAndCloud, title: "用户下载根目录本身 (~/Downloads)")
+        checkBlocked("\(home)/Downloads/2026客户合同.pdf", domain: .userPrivacyAndCloud, title: "下载目录个人 PDF 文档 (防垃圾清理越界)")
+        checkBlocked("\(home)/Downloads/源码备份归档.zip", domain: .userPrivacyAndCloud, title: "下载目录压缩包归档 (.zip 防误删)")
 
         // 域 3：开发者核心安装区、凭证与容器虚拟磁盘保护
         checkBlocked("/opt/homebrew/Cellar/git", domain: .devCredentialsAndVMs, title: "Homebrew 已安装软件库 (/opt/homebrew/Cellar)")
@@ -161,6 +164,8 @@ enum SelfTestRunner {
         checkAllowed("\(home)/Library/Developer/CoreSimulator/Caches", domain: .controlledAllowlist, title: "CoreSimulator dyld 共享符号缓存")
         checkAllowed("\(home)/Library/Developer/CoreSimulator/Devices/11111111-2222-3333-4444-555555555555", domain: .controlledAllowlist, title: "单个关机闲置 iOS 模拟器实例目录")
         checkAllowed("/var/db/receipts/com.thirdparty.demo.bom", domain: .controlledAllowlist, title: "第三方 .pkg 安装收据文件 (.bom)")
+        checkAllowed("\(home)/Library/Logs/DiagnosticReports/ThirdPartyCrash.ips", domain: .controlledAllowlist, title: "第三方应用崩溃诊断报告 (.ips)")
+        checkAllowed("\(home)/Downloads/ExampleAppInstaller.dmg", domain: .controlledAllowlist, title: "下载目录顶层残留 .dmg 磁盘安装镜像")
 
         // 域 5：端到端动态夹具与算法防误判回归验证
         let wsHomeBlocked = ProjectArtifactScanner.validateSafeWorkspaceRoot(URL(fileURLWithPath: home), homeDir: home) != nil
@@ -220,6 +225,8 @@ enum SelfTestRunner {
 
         appendProjectArtifactFixtureChecks(into: &entries)
         appendSimulatorFixtureChecks(into: &entries)
+        appendSystemJunkFixtureChecks(into: &entries)
+        appendLargeAndDuplicateFixtureChecks(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -465,6 +472,190 @@ enum SelfTestRunner {
                     domain: .dynamicFixtures,
                     title: "CoreSimulator 夹具测试",
                     targetDescription: simRoot.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
+    }
+
+    private static func appendSystemJunkFixtureChecks(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let fakeHome = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-junk-fixture-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        do {
+            let closedAppCache = fakeHome.appendingPathComponent("Library/Caches/com.spotify.client")
+            let runningAppCache = fakeHome.appendingPathComponent("Library/Caches/com.running.demo")
+            let sandboxPureCache = fakeHome.appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Library/Caches")
+            let sandboxChatData = fakeHome.appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Library/Application Support/WeChat")
+            let sandboxDocs = fakeHome.appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Documents")
+            let crashDir = fakeHome.appendingPathComponent("Library/Logs/DiagnosticReports")
+            let downloadsDir = fakeHome.appendingPathComponent("Downloads")
+
+            for dir in [closedAppCache, runningAppCache, sandboxPureCache, sandboxChatData, sandboxDocs, crashDir, downloadsDir] {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+
+            try Data(repeating: 0x51, count: 16384).write(to: closedAppCache.appendingPathComponent("media.cache"))
+            try Data(repeating: 0x52, count: 16384).write(to: runningAppCache.appendingPathComponent("live.cache"))
+            try Data(repeating: 0x53, count: 16384).write(to: sandboxPureCache.appendingPathComponent("thumb.tmp"))
+            try Data(repeating: 0x54, count: 32768).write(to: sandboxChatData.appendingPathComponent("chat.db"))
+            try Data(repeating: 0x55, count: 32768).write(to: sandboxDocs.appendingPathComponent("ledger.xlsx"))
+            try Data(repeating: 0x56, count: 8192).write(to: crashDir.appendingPathComponent("DemoApp-2026.ips"))
+            try Data(repeating: 0x57, count: 16384).write(to: downloadsDir.appendingPathComponent("DemoInstaller.dmg"))
+            try Data(repeating: 0x58, count: 16384).write(to: downloadsDir.appendingPathComponent("PersonalContract.pdf"))
+
+            let items = SystemJunkScanner.scanAllSystemJunk(
+                homeDir: fakeHome.path,
+                includeSystemDiagnosticReports: false,
+                runningBundleIDs: ["com.running.demo"],
+                runningAppNames: [],
+                minimumCacheBytes: 1024
+            )
+
+            let paths = Set(items.map(\.path))
+            let noChatOrPdfLeak = !paths.contains(where: { $0.contains("Application Support") || $0.contains("/Documents") || $0.hasSuffix(".pdf") })
+            let closedSelected = items.first(where: { $0.path == closedAppCache.standardizedFileURL.path })?.isSelected == true
+            let runningDeferred = items.first(where: { $0.path == runningAppCache.standardizedFileURL.path })?.isSelected == false
+            let sandboxCacheHit = items.contains(where: { $0.path == sandboxPureCache.standardizedFileURL.path })
+            let dmgUnchecked = items.first(where: { $0.url.lastPathComponent == "DemoInstaller.dmg" })?.isSelected == false
+
+            let ok = noChatOrPdfLeak && closedSelected && runningDeferred && sandboxCacheHit && dmgUnchecked
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "日常垃圾清理边界隔离与防退登/防删聊天记录校验",
+                    targetDescription: "Caches/Logs/.dmg vs 沙盒聊天库/Downloads个人PDF",
+                    expectedOutcome: "纯缓存命中，聊天记录与个人PDF零触碰",
+                    actualDetail: ok
+                        ? "精准识别纯缓存与崩溃日志，运行中应用与 .dmg 默认不勾选，100% 隔离聊天库与个人 PDF"
+                        : "日常垃圾扫描边界校验异常",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "日常垃圾清理沙盒夹具测试",
+                    targetDescription: fakeHome.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
+    }
+
+    private static func appendLargeAndDuplicateFixtureChecks(into entries: inout [SafetyCheckEntry]) {
+        let home = NSHomeDirectory()
+        let rootBlocked = SafetyGuard.validateExplicitFileScanRoot(URL(fileURLWithPath: "/"), homeDir: home) != nil
+        let homeBlocked = SafetyGuard.validateExplicitFileScanRoot(URL(fileURLWithPath: home), homeDir: home) != nil
+        let libBlocked = SafetyGuard.validateExplicitFileScanRoot(URL(fileURLWithPath: "\(home)/Library"), homeDir: home) != nil
+        let sshBlocked = SafetyGuard.validateExplicitFileScanRoot(URL(fileURLWithPath: "\(home)/.ssh"), homeDir: home) != nil
+        let downloadsAllowed = SafetyGuard.validateExplicitFileScanRoot(URL(fileURLWithPath: "\(home)/Downloads"), homeDir: home) == nil
+
+        let rootBoundaryOK = rootBlocked && homeBlocked && libBlocked && sshBlocked && downloadsAllowed
+        entries.append(
+            SafetyCheckEntry(
+                domain: .dynamicFixtures,
+                title: "大文件/重复文件挂载根目录防越界校验",
+                targetDescription: "拦截 /、~、~/Library、~/.ssh，放行 ~/Downloads",
+                expectedOutcome: "敏感根拦截，合法子目录放行",
+                actualDetail: rootBoundaryOK
+                    ? "成功拦截系统区、主目录本身、资源库与 SSH 密钥目录，正常放行用户子文件夹"
+                    : "大文件扫描根目录边界判定异常",
+                passed: rootBoundaryOK
+            )
+        )
+
+        let fm = FileManager.default
+        let fakeHome = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-largedup-fixture-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        do {
+            let scanDir = fakeHome.appendingPathComponent("Downloads")
+            let gitInternal = scanDir.appendingPathComponent("repo/.git/objects")
+            let photosPkg = scanDir.appendingPathComponent("Family.photoslibrary/originals")
+            try fm.createDirectory(at: gitInternal, withIntermediateDirectories: true)
+            try fm.createDirectory(at: photosPkg, withIntermediateDirectories: true)
+
+            // 创建两份 200KB 完全一致的文件，以及一份首尾完全相同但正中间仅差 1 个字节的同体积文件（测试三级 SHA-256 防误判！）
+            let basePayload = Data(repeating: 0xAB, count: 204_800)
+            var middleDiffPayload = basePayload
+            middleDiffPayload[102_400] = 0xCD
+
+            let origURL = scanDir.appendingPathComponent("Dataset.tar")
+            let copyURL = scanDir.appendingPathComponent("Dataset (1).tar")
+            let nearMissURL = scanDir.appendingPathComponent("Dataset-modified.tar")
+            let gitObjURL = gitInternal.appendingPathComponent("pack-123.pack")
+            let photoOrigURL = photosPkg.appendingPathComponent("IMG_0001.JPG")
+
+            try basePayload.write(to: origURL)
+            try basePayload.write(to: copyURL)
+            try middleDiffPayload.write(to: nearMissURL)
+            try basePayload.write(to: gitObjURL)
+            try basePayload.write(to: photoOrigURL)
+
+            let report = LargeAndDuplicateScanner.scan(
+                roots: [scanDir],
+                homeDir: fakeHome.path,
+                largeFileThresholdBytes: 150_000,
+                minimumDuplicateBytes: 100_000
+            )
+
+            // 1. 验证 .git 内部对象与 .photoslibrary 包内部文件均被严格跳过
+            let allScannedPaths = Set(report.largeFiles.map(\.path) + report.duplicateGroups.flatMap { $0.members.map(\.path) })
+            let packageAndGitSafe = !allScannedPaths.contains(where: { $0.contains("/.git/") || $0.contains(".photoslibrary") })
+            let largeAllUnchecked = report.largeFiles.count == 3 && report.largeFiles.allSatisfy { !$0.isSelected }
+
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "大文件扫描跳过 .git/.photoslibrary 包结构与默认不勾选校验",
+                    targetDescription: ".git/objects 与 .photoslibrary 内部文件保护",
+                    expectedOutcome: "包与版本库零穿透，大文件默认零勾选",
+                    actualDetail: (packageAndGitSafe && largeAllUnchecked)
+                        ? "自动跳过 .git 仓库与 .photoslibrary 图库包内部文件，全部大文件默认不勾选"
+                        : "包结构跳过或默认勾选状态异常",
+                    passed: packageAndGitSafe && largeAllUnchecked
+                )
+            )
+
+            // 2. 验证三级 SHA-256 识别出中间差 1 字节的同大小文件绝不误判为重复，且重复组强制保留原件 (Dataset.tar 未勾选, Dataset (1).tar 已勾选)
+            let groupOK: Bool = {
+                guard report.duplicateGroups.count == 1,
+                      let grp = report.duplicateGroups.first,
+                      grp.members.count == 2 else { return false }
+                let hasNearMiss = grp.members.contains { $0.fileName == "Dataset-modified.tar" }
+                let keepOrig = grp.members.first { $0.fileName == "Dataset.tar" }?.isSelected == false
+                let selectCopy = grp.members.first { $0.fileName == "Dataset (1).tar" }?.isSelected == true
+                let atLeastOneKept = grp.members.contains { !$0.isSelected }
+                return !hasNearMiss && keepOrig && selectCopy && atLeastOneKept
+            }()
+
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "全量流式 SHA-256 防首尾碰撞误判与每组必留原件锁",
+                    targetDescription: "200KB 全同副本 vs 首尾相同中间差 1 字节文件",
+                    expectedOutcome: "精准剔除 1 字节差异文件并锁定保留原件",
+                    actualDetail: groupOK
+                        ? "全文件 SHA-256 精准排除中间 1 字节差异同体积文件，且智能保留原件仅勾选 (1) 冗余副本"
+                        : "SHA-256 去重精度或保留原件策略异常",
+                    passed: groupOK
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "大文件与重复文件夹具测试",
+                    targetDescription: fakeHome.path,
                     expectedOutcome: "正常运行",
                     actualDetail: "夹具异常：\(error.localizedDescription)",
                     passed: false

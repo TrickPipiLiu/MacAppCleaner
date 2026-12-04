@@ -187,7 +187,7 @@ struct SafetyAuditView: View {
                         VStack(spacing: 14) {
                             ProgressView()
                                 .controlSize(.large)
-                            Text("正在运行全部 53 项双向防越界规则与动态夹具校验...")
+                            Text("正在运行全部双向防越界规则与动态夹具校验...")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(AppTheme.textSecondary)
                         }

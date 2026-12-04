@@ -4,6 +4,8 @@ import AppKit
 
 enum SidebarSection: String, CaseIterable, Identifiable {
     case uninstaller = "应用连根卸载"
+    case systemJunk = "日常垃圾清理"
+    case largeAndDuplicates = "大文件与重复去重"
     case developerCaches = "开发者缓存与项目瘦身"
     case orphans = "孤儿残留清理"
     case daemonsAndReceipts = "后台服务与收据"
@@ -16,6 +18,8 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .uninstaller: return "square.grid.2x2.fill"
+        case .systemJunk: return "wand.and.stars"
+        case .largeAndDuplicates: return "doc.on.doc.fill"
         case .developerCaches: return "wrench.and.screwdriver.fill"
         case .orphans: return "sparkles.rectangle.stack.fill"
         case .daemonsAndReceipts: return "gearshape.2.fill"
@@ -28,6 +32,8 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .uninstaller: return "按本体 + 残留总体积排序"
+        case .systemJunk: return "应用缓存 · 崩溃日志 · 残留安装包"
+        case .largeAndDuplicates: return "冷门大文件 · SHA-256 精确去重"
         case .developerCaches: return "包缓存 · 闲置工程 · 模拟器/Docker"
         case .orphans: return "清理已删软件遗留垃圾"
         case .daemonsAndReceipts: return "LaunchDaemons 与 .pkg"
@@ -65,6 +71,7 @@ struct StatusBanner: Identifiable {
 final class AppViewModel: ObservableObject {
 
     private static let savedProjectRootsKey = "MacAppCleaner.SavedProjectWorkspaceRoots"
+    private static let savedLargeDupRootsKey = "MacAppCleaner.SavedLargeDuplicateScanRoots"
 
     @Published var selectedSection: SidebarSection = .uninstaller
     @Published var hasFullDiskAccess: Bool = false
@@ -82,6 +89,24 @@ final class AppViewModel: ObservableObject {
 
     private var cachedLeftoversByAppID: [String: [LeftoverItem]] = [:]
     private var appScanGeneration = UUID()
+
+    // 模块 1.5：日常系统与应用垃圾清理
+    @Published var systemJunkItems: [SystemJunkItem] = []
+    @Published var isScanningSystemJunk: Bool = false
+    @Published var hasScannedSystemJunkOnce: Bool = false
+    @Published var systemJunkKindFilter: SystemJunkKind? = nil
+    @Published var systemJunkSearchQuery: String = ""
+
+    // 模块 1.8：大文件雷达与 SHA-256 重复文件去重
+    @Published var largeDupSubTab: LargeDuplicateSubTab = .largeFiles
+    @Published var largeDupScanRoots: [URL] = []
+    @Published var largeFileThreshold: LargeFileThreshold = .mb100
+    @Published var largeFileItems: [LargeFileItem] = []
+    @Published var duplicateGroups: [DuplicateFileGroup] = []
+    @Published var isScanningLargeDup: Bool = false
+    @Published var hasScannedLargeDupOnce: Bool = false
+    @Published var largeFileCategoryFilter: LargeFileCategory? = nil
+    @Published var largeDupSearchQuery: String = ""
 
     // 模块 2A：开发者全局工具与包管理缓存
     @Published var devSubTab: DevModuleSubTab = .globalCaches
@@ -129,6 +154,9 @@ final class AppViewModel: ObservableObject {
     @Published var isExecutingCleanup: Bool = false
     @Published var statusBanner: StatusBanner?
     @Published var showAppUninstallConfirm: Bool = false
+    @Published var showSystemJunkConfirm: Bool = false
+    @Published var showLargeFilesConfirm: Bool = false
+    @Published var showDuplicatesConfirm: Bool = false
     @Published var showDevCachesConfirm: Bool = false
     @Published var showProjectArtifactsConfirm: Bool = false
     @Published var showSimulatorTrashConfirm: Bool = false
@@ -143,6 +171,7 @@ final class AppViewModel: ObservableObject {
         refreshPermissionState()
         historyRecords = CleanerService.loadHistory()
         loadInitialProjectScanRoots()
+        loadInitialLargeDupScanRoots()
         trashWatcher.startMonitoring()
 
         NotificationCenter.default.addObserver(
@@ -1002,6 +1031,315 @@ final class AppViewModel: ObservableObject {
             customAuditProbePath = url.path
             evaluateCustomProbePath()
         }
+    }
+
+    // MARK: - 模块 1.5：日常系统与应用垃圾扫描与清理
+
+    var filteredSystemJunkItems: [SystemJunkItem] {
+        let q = systemJunkSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return systemJunkItems.filter { item in
+            if let kindFilter = systemJunkKindFilter, item.kind != kindFilter {
+                return false
+            }
+            guard !q.isEmpty else { return true }
+            return item.title.lowercased().contains(q)
+                || item.path.lowercased().contains(q)
+                || item.subtitle.lowercased().contains(q)
+        }
+    }
+
+    func totalSystemJunkBytes(for kind: SystemJunkKind) -> Int64 {
+        systemJunkItems
+            .filter { $0.kind == kind }
+            .reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    func runSystemJunkScan() async {
+        guard !isScanningSystemJunk else { return }
+        isScanningSystemJunk = true
+
+        let runningApps = NSWorkspace.shared.runningApplications
+        let runningIDs = Set(runningApps.compactMap { $0.bundleIdentifier?.lowercased() })
+        let runningNames = Set(runningApps.compactMap { $0.localizedName?.lowercased() })
+
+        let scanned = await Task.detached(priority: .userInitiated) {
+            SystemJunkScanner.scanAllSystemJunk(
+                runningBundleIDs: runningIDs,
+                runningAppNames: runningNames
+            )
+        }.value
+
+        systemJunkItems = scanned
+        hasScannedSystemJunkOnce = true
+        isScanningSystemJunk = false
+    }
+
+    func toggleSystemJunkSelection(id: String) {
+        guard let idx = systemJunkItems.firstIndex(where: { $0.id == id }) else { return }
+        systemJunkItems[idx].isSelected.toggle()
+    }
+
+    func selectRecommendedSystemJunkOnly() {
+        for idx in systemJunkItems.indices {
+            let item = systemJunkItems[idx]
+            systemJunkItems[idx].isSelected = (item.safetyTier == .safeAutoReclaim && !item.requiresAdmin)
+        }
+    }
+
+    func deselectAllSystemJunk() {
+        for idx in systemJunkItems.indices {
+            systemJunkItems[idx].isSelected = false
+        }
+    }
+
+    func executeSelectedSystemJunkCleanup() async {
+        let chosen = systemJunkItems.filter(\.isSelected)
+        guard !chosen.isEmpty else { return }
+
+        let mapped: [LeftoverItem] = chosen.map { item in
+            let cat: LeftoverCategory = {
+                switch item.kind {
+                case .appRuntimeCaches, .sandboxContainerCaches:
+                    return .systemJunkCache
+                case .crashAndDiagnosticLogs:
+                    return .logsAndCrash
+                case .savedWindowStates:
+                    return .savedState
+                case .downloadedInstallers:
+                    return .installerPackage
+                }
+            }()
+            return LeftoverItem(
+                id: item.id,
+                url: item.url,
+                category: cat,
+                confidence: item.safetyTier == .safeAutoReclaim ? .exact : .high,
+                matchReason: "\(item.kind.rawValue) · \(item.title)",
+                sizeBytes: item.sizeBytes,
+                requiresAdmin: item.requiresAdmin,
+                isSelected: true
+            )
+        }
+
+        isExecutingCleanup = true
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveItemsToTrash(
+                items: mapped,
+                targetName: "日常垃圾清理 (\(chosen.count) 项)",
+                bundleIdentifier: nil,
+                operationType: "日常垃圾清理"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "日常缓存与垃圾已安全移入废纸篓")
+        await runSystemJunkScan()
+    }
+
+    // MARK: - 模块 1.8：大文件雷达与 SHA-256 精确重复文件管理
+
+    private func loadInitialLargeDupScanRoots() {
+        if let saved = UserDefaults.standard.stringArray(forKey: Self.savedLargeDupRootsKey), !saved.isEmpty {
+            let valid = saved
+                .map { URL(fileURLWithPath: $0).standardizedFileURL }
+                .filter { FileManager.default.fileExists(atPath: $0.path) && SafetyGuard.validateExplicitFileScanRoot($0) == nil }
+            if !valid.isEmpty {
+                largeDupScanRoots = valid
+                return
+            }
+        }
+        largeDupScanRoots = LargeAndDuplicateScanner.defaultScanDirectories()
+        persistLargeDupScanRoots()
+    }
+
+    private func persistLargeDupScanRoots() {
+        UserDefaults.standard.set(largeDupScanRoots.map(\.path), forKey: Self.savedLargeDupRootsKey)
+    }
+
+    func addLargeDupScanFolderViaPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "选择要巡检大文件与重复文件的文件夹"
+        panel.prompt = "添加文件夹"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = false
+
+        if panel.runModal() == .OK {
+            var added = false
+            var rejectedReasons: [String] = []
+            for url in panel.urls {
+                let std = url.standardizedFileURL
+                if let reason = SafetyGuard.validateExplicitFileScanRoot(std) {
+                    rejectedReasons.append("\(std.path)：\(reason)")
+                    continue
+                }
+                if !largeDupScanRoots.contains(where: { $0.standardizedFileURL.path == std.path }) {
+                    largeDupScanRoots.append(std)
+                    added = true
+                }
+            }
+            if !rejectedReasons.isEmpty {
+                statusBanner = StatusBanner(
+                    isWarning: true,
+                    title: "已拦截受保护的系统或配置目录",
+                    detail: rejectedReasons.first ?? ""
+                )
+            }
+            if added {
+                persistLargeDupScanRoots()
+                Task { await runLargeAndDuplicatesScan() }
+            }
+        }
+    }
+
+    func removeLargeDupScanFolder(_ url: URL) {
+        largeDupScanRoots.removeAll { $0.standardizedFileURL.path == url.standardizedFileURL.path }
+        persistLargeDupScanRoots()
+        Task { await runLargeAndDuplicatesScan() }
+    }
+
+    var filteredLargeFileItems: [LargeFileItem] {
+        let q = largeDupSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return largeFileItems.filter { item in
+            if let cat = largeFileCategoryFilter, item.category != cat {
+                return false
+            }
+            guard !q.isEmpty else { return true }
+            return item.fileName.lowercased().contains(q) || item.path.lowercased().contains(q)
+        }
+    }
+
+    var filteredDuplicateGroups: [DuplicateFileGroup] {
+        let q = largeDupSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return duplicateGroups }
+        return duplicateGroups.filter { grp in
+            grp.displayTitle.lowercased().contains(q)
+            || grp.members.contains(where: { $0.path.lowercased().contains(q) })
+        }
+    }
+
+    func totalLargeFileBytes(for category: LargeFileCategory) -> Int64 {
+        largeFileItems
+            .filter { $0.category == category }
+            .reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    func runLargeAndDuplicatesScan() async {
+        guard !isScanningLargeDup else { return }
+        isScanningLargeDup = true
+        let rootsSnapshot = largeDupScanRoots
+        let thresholdBytes = largeFileThreshold.rawValue
+
+        let report = await Task.detached(priority: .userInitiated) {
+            LargeAndDuplicateScanner.scan(
+                roots: rootsSnapshot,
+                largeFileThresholdBytes: thresholdBytes
+            )
+        }.value
+
+        largeFileItems = report.largeFiles
+        duplicateGroups = report.duplicateGroups
+        hasScannedLargeDupOnce = true
+        isScanningLargeDup = false
+    }
+
+    func toggleLargeFileSelection(id: String) {
+        guard let idx = largeFileItems.firstIndex(where: { $0.id == id }) else { return }
+        largeFileItems[idx].isSelected.toggle()
+    }
+
+    func deselectAllLargeFiles() {
+        for idx in largeFileItems.indices {
+            largeFileItems[idx].isSelected = false
+        }
+    }
+
+    func toggleDuplicateMemberSelection(groupID: String, memberID: String) {
+        guard let gIdx = duplicateGroups.firstIndex(where: { $0.id == groupID }),
+              let mIdx = duplicateGroups[gIdx].members.firstIndex(where: { $0.id == memberID }) else { return }
+
+        let currentlySelected = duplicateGroups[gIdx].members[mIdx].isSelected
+        if !currentlySelected {
+            // 硬性保护：勾选前检查剩余未勾选数量，绝不允许将整组所有副本全部勾空！
+            let remainingUnchecked = duplicateGroups[gIdx].members.filter { !$0.isSelected }.count
+            if remainingUnchecked <= 1 {
+                return
+            }
+        }
+        duplicateGroups[gIdx].members[mIdx].isSelected.toggle()
+    }
+
+    func autoSelectDuplicateExtrasKeepingOriginal() {
+        for gIdx in duplicateGroups.indices {
+            for mIdx in duplicateGroups[gIdx].members.indices {
+                let keep = duplicateGroups[gIdx].members[mIdx].isRecommendedKeep || (mIdx == 0)
+                duplicateGroups[gIdx].members[mIdx].isSelected = !keep
+            }
+            if duplicateGroups[gIdx].members.allSatisfy(\.isSelected), !duplicateGroups[gIdx].members.isEmpty {
+                duplicateGroups[gIdx].members[0].isSelected = false
+            }
+        }
+    }
+
+    func deselectAllDuplicates() {
+        for gIdx in duplicateGroups.indices {
+            for mIdx in duplicateGroups[gIdx].members.indices {
+                duplicateGroups[gIdx].members[mIdx].isSelected = false
+            }
+        }
+    }
+
+    func executeSelectedLargeFilesCleanup() async {
+        let chosen = largeFileItems.filter(\.isSelected)
+        guard !chosen.isEmpty else { return }
+        let rootsSnapshot = largeDupScanRoots
+        let payload = chosen.map { (url: $0.url, category: LeftoverCategory.largeFile, sizeBytes: $0.sizeBytes) }
+
+        isExecutingCleanup = true
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveExplicitRegularFilesToTrash(
+                entries: payload,
+                allowedScanRoots: rootsSnapshot,
+                targetName: "大体积文件清理 (\(chosen.count) 个文件)",
+                operationType: "大文件清理"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "已选大文件安全移入废纸篓")
+        await runLargeAndDuplicatesScan()
+    }
+
+    func executeSelectedDuplicatesCleanup() async {
+        var payload: [(url: URL, category: LeftoverCategory, sizeBytes: Int64)] = []
+        for group in duplicateGroups {
+            let unchecked = group.members.filter { !$0.isSelected }
+            guard !unchecked.isEmpty else { continue }
+            for member in group.members where member.isSelected {
+                payload.append((url: member.url, category: .duplicateFile, sizeBytes: group.eachSizeBytes))
+            }
+        }
+        guard !payload.isEmpty else { return }
+
+        let rootsSnapshot = largeDupScanRoots
+        let count = payload.count
+        isExecutingCleanup = true
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveExplicitRegularFilesToTrash(
+                entries: payload,
+                allowedScanRoots: rootsSnapshot,
+                targetName: "重复文件去重 (\(count) 个冗余副本)",
+                operationType: "重复文件去重"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "重复文件副本已安全移入废纸篓")
+        await runLargeAndDuplicatesScan()
     }
 
     // MARK: - 通用结果横幅提示

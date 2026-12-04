@@ -59,6 +59,10 @@ enum LeftoverCategory: String, Codable, CaseIterable, Identifiable {
     case developerCache = "开发者工具与包管理缓存"
     case projectBuildArtifact = "闲置项目编译与依赖产物"
     case simulatorData = "iOS 模拟器实例与共享缓存"
+    case systemJunkCache = "日常应用与沙盒运行缓存"
+    case installerPackage = "下载目录残留安装镜像 (.dmg/.pkg)"
+    case largeFile = "闲置大体积文件"
+    case duplicateFile = "SHA-256 精确重复文件副本"
 
     var id: String { rawValue }
 
@@ -81,8 +85,169 @@ enum LeftoverCategory: String, Codable, CaseIterable, Identifiable {
         case .developerCache: return "wrench.and.screwdriver.fill"
         case .projectBuildArtifact: return "folder.fill.badge.gearshape"
         case .simulatorData: return "iphone.gen3"
+        case .systemJunkCache: return "wand.and.stars"
+        case .installerPackage: return "opticaldiscdrive.fill"
+        case .largeFile: return "doc.zipper"
+        case .duplicateFile: return "doc.on.doc.fill"
         }
     }
+}
+
+/// 大文件与重复文件子工作台
+enum LargeDuplicateSubTab: String, CaseIterable, Identifiable {
+    case largeFiles = "大体积文件雷达"
+    case duplicateFiles = "重复文件精准去重"
+
+    var id: String { rawValue }
+}
+
+/// 大文件最小体积筛选阈值
+enum LargeFileThreshold: Int64, CaseIterable, Identifiable {
+    case mb50  = 52_428_800
+    case mb100 = 104_857_600
+    case mb250 = 262_144_000
+    case mb500 = 524_288_000
+    case gb1   = 1_073_741_824
+
+    var id: Int64 { rawValue }
+
+    var label: String {
+        switch self {
+        case .mb50:  return "≥ 50 MB"
+        case .mb100: return "≥ 100 MB（推荐）"
+        case .mb250: return "≥ 250 MB"
+        case .mb500: return "≥ 500 MB"
+        case .gb1:   return "≥ 1 GB"
+        }
+    }
+}
+
+/// 大文件媒体与格式归类
+enum LargeFileCategory: String, Codable, CaseIterable, Identifiable {
+    case videoAndAudio = "视频与影音"
+    case diskAndInstaller = "镜像与安装包"
+    case archiveBundle = "压缩归档包"
+    case documentAndData = "文档与数据集"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .videoAndAudio: return "film.fill"
+        case .diskAndInstaller: return "opticaldiscdrive.fill"
+        case .archiveBundle: return "doc.zipper"
+        case .documentAndData: return "doc.richtext.fill"
+        }
+    }
+}
+
+/// 单条大体积文件扫描结果（默认不勾选，由用户按需确认）
+struct LargeFileItem: Identifiable, Hashable {
+    let id: String
+    let url: URL
+    let fileName: String
+    let category: LargeFileCategory
+    let sizeBytes: Int64
+    let lastModified: Date?
+    let idleDays: Int
+    var isSelected: Bool
+
+    var path: String { url.path }
+}
+
+/// 重复文件组内的单个文件成员
+struct DuplicateFileMember: Identifiable, Hashable {
+    let id: String
+    let url: URL
+    let fileName: String
+    let lastModified: Date?
+    let isRecommendedKeep: Bool
+    var isSelected: Bool
+
+    var path: String { url.path }
+}
+
+/// 经全量 SHA-256 字节级校验一致的重复文件组（硬性保护：每组至少保留 1 份原件不可全选）
+struct DuplicateFileGroup: Identifiable, Hashable {
+    let id: String
+    let sha256Hex: String
+    let displayTitle: String
+    let eachSizeBytes: Int64
+    var members: [DuplicateFileMember]
+
+    var reclaimableBytes: Int64 {
+        Int64(max(0, members.count - 1)) * eachSizeBytes
+    }
+
+    var selectedBytes: Int64 {
+        Int64(members.filter(\.isSelected).count) * eachSizeBytes
+    }
+}
+
+/// 日常系统与应用垃圾细分种类
+enum SystemJunkKind: String, Codable, CaseIterable, Identifiable {
+    case appRuntimeCaches = "第三方应用日常缓存"
+    case sandboxContainerCaches = "沙盒应用内部纯缓存"
+    case crashAndDiagnosticLogs = "崩溃转储与运行日志"
+    case savedWindowStates = "已退出应用窗口快照"
+    case downloadedInstallers = "下载目录残留安装包"
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .appRuntimeCaches: return "应用缓存"
+        case .sandboxContainerCaches: return "沙盒缓存"
+        case .crashAndDiagnosticLogs: return "崩溃与日志"
+        case .savedWindowStates: return "窗口快照"
+        case .downloadedInstallers: return "残留安装包"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .appRuntimeCaches: return "internaldrive.fill"
+        case .sandboxContainerCaches: return "shippingbox.and.arrow.backward.fill"
+        case .crashAndDiagnosticLogs: return "doc.text.magnifyingglass"
+        case .savedWindowStates: return "macwindow.on.rectangle"
+        case .downloadedInstallers: return "opticaldiscdrive.fill"
+        }
+    }
+}
+
+/// 日常垃圾安全清理等级
+enum SystemJunkSafetyTier: String, Codable, Comparable {
+    case safeAutoReclaim = "纯缓存与诊断日志（推荐清理）"
+    case activeAppDefer = "宿主应用运行中（建议退出后再勾）"
+    case manualConfirmInstaller = "磁盘安装镜像（默认不勾选 · 确认已装完再勾）"
+
+    var sortOrder: Int {
+        switch self {
+        case .safeAutoReclaim: return 0
+        case .activeAppDefer: return 1
+        case .manualConfirmInstaller: return 2
+        }
+    }
+
+    static func < (lhs: SystemJunkSafetyTier, rhs: SystemJunkSafetyTier) -> Bool {
+        lhs.sortOrder < rhs.sortOrder
+    }
+}
+
+/// 单条日常系统与应用垃圾扫描结果
+struct SystemJunkItem: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let kind: SystemJunkKind
+    let safetyTier: SystemJunkSafetyTier
+    let url: URL
+    let sizeBytes: Int64
+    let lastModified: Date?
+    let requiresAdmin: Bool
+    var isSelected: Bool
+
+    var path: String { url.path }
 }
 
 /// 开发者模块顶部子工作台切换

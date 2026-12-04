@@ -259,4 +259,63 @@ enum CleanerService {
     static func clearHistory() {
         try? FileManager.default.removeItem(at: historyFileURL)
     }
+
+    /// 专供「大文件与重复文件」模块调用：仅在用户授权扫描目录内，将显式勾选的普通独立文件移入用户废纸篓（零提权、记录完整原路径）
+    static func moveExplicitRegularFilesToTrash(
+        entries: [(url: URL, category: LeftoverCategory, sizeBytes: Int64)],
+        allowedScanRoots: [URL],
+        targetName: String,
+        operationType: String
+    ) -> CleanupExecutionResult {
+        let fm = FileManager.default
+        var trashedEntries: [CleanupRecord.TrashedEntry] = []
+        var failedItems: [(String, String)] = []
+
+        for item in entries {
+            if let reason = SafetyGuard.rejectionReasonForUserExplicitFile(for: item.url, allowedScanRoots: allowedScanRoots) {
+                failedItems.append((item.url.path, "安全边界拦截：\(reason)"))
+                continue
+            }
+            guard fm.fileExists(atPath: item.url.path) else { continue }
+
+            var resultingURL: NSURL?
+            do {
+                try fm.trashItem(at: item.url, resultingItemURL: &resultingURL)
+                let destPath = (resultingURL as URL?)?.path ?? "\(NSHomeDirectory())/.Trash/\(item.url.lastPathComponent)"
+                trashedEntries.append(
+                    CleanupRecord.TrashedEntry(
+                        originalPath: item.url.path,
+                        trashedPath: destPath,
+                        category: item.category.rawValue,
+                        sizeBytes: item.sizeBytes
+                    )
+                )
+            } catch {
+                failedItems.append((item.url.path, error.localizedDescription))
+            }
+        }
+
+        let totalFreed = trashedEntries.reduce(Int64(0)) { $0 + $1.sizeBytes }
+        var savedRecord: CleanupRecord?
+        if !trashedEntries.isEmpty {
+            let record = CleanupRecord(
+                id: UUID(),
+                timestamp: Date(),
+                targetName: targetName,
+                bundleIdentifier: nil,
+                operationType: operationType,
+                totalFreedBytes: totalFreed,
+                entries: trashedEntries
+            )
+            appendHistoryRecord(record)
+            savedRecord = record
+        }
+
+        return CleanupExecutionResult(
+            record: savedRecord,
+            succeededCount: trashedEntries.count,
+            failedItems: failedItems,
+            freedBytes: totalFreed
+        )
+    }
 }

@@ -1,0 +1,316 @@
+import Foundation
+import CryptoKit
+
+/// 大文件雷达与三级流水线（字节大小初筛 -> 首尾采样指纹 -> 全文件流式 SHA-256）精准重复文件扫描器
+/// 安全铁律：
+/// 1. 自动跳过所有 macOS 包目录（.app / .photoslibrary / .xcodeproj 等）、隐藏目录、.git 与 node_modules；
+/// 2. 大文件默认一律不勾选；
+/// 3. 重复文件必须通过 100% 全量字节流 SHA-256 校验，且每组强制保留至少 1 份原件不可全删！
+enum LargeAndDuplicateScanner {
+
+    struct ScanReport {
+        let largeFiles: [LargeFileItem]
+        let duplicateGroups: [DuplicateFileGroup]
+    }
+
+    private struct CandidateFile {
+        let url: URL
+        let logicalBytes: Int64
+        let allocatedBytes: Int64
+        let lastModified: Date?
+    }
+
+    private static let skippedDirectoryNames: Set<String> = [
+        ".git", ".svn", ".hg", "node_modules", ".build", "deriveddata",
+        "library", ".trash", "pods", ".gradle", "target", "bin", "obj"
+    ]
+
+    private static let skippedBundleExtensions: Set<String> = [
+        "app", "photoslibrary", "musiclibrary", "tvlibrary", "imovielibrary",
+        "xcodeproj", "xcworkspace", "playground", "framework", "bundle",
+        "savedstate", "band", "logicx", "fcpbundle", "sparsebundle"
+    ]
+
+    static func defaultScanDirectories(homeDir: String = NSHomeDirectory()) -> [URL] {
+        let downloads = URL(fileURLWithPath: "\(homeDir)/Downloads").standardizedFileURL
+        if FileManager.default.fileExists(atPath: downloads.path) {
+            return [downloads]
+        }
+        return []
+    }
+
+    static func scan(
+        roots: [URL],
+        homeDir: String = NSHomeDirectory(),
+        largeFileThresholdBytes: Int64,
+        minimumDuplicateBytes: Int64 = 1_048_576,
+        autoSelectExtraDuplicates: Bool = true
+    ) -> ScanReport {
+        let validRoots = roots
+            .map(\.standardizedFileURL)
+            .filter { SafetyGuard.validateExplicitFileScanRoot($0, homeDir: homeDir) == nil }
+
+        guard !validRoots.isEmpty else {
+            return ScanReport(largeFiles: [], duplicateGroups: [])
+        }
+
+        let candidates = enumerateSafeRegularFiles(
+            in: validRoots,
+            homeDir: homeDir,
+            minInterestedBytes: min(largeFileThresholdBytes, minimumDuplicateBytes)
+        )
+
+        let now = Date()
+
+        // 1. 提取大文件清单（默认一律 isSelected = false）
+        let largeItems: [LargeFileItem] = candidates
+            .filter { $0.allocatedBytes >= largeFileThresholdBytes || $0.logicalBytes >= largeFileThresholdBytes }
+            .map { cand in
+                let displayBytes = max(cand.allocatedBytes, cand.logicalBytes)
+                let idle = cand.lastModified.map { max(0, Int(now.timeIntervalSince($0) / 86400)) } ?? 0
+                return LargeFileItem(
+                    id: cand.url.path,
+                    url: cand.url,
+                    fileName: cand.url.lastPathComponent,
+                    category: classifyFileCategory(cand.url),
+                    sizeBytes: displayBytes,
+                    lastModified: cand.lastModified,
+                    idleDays: idle,
+                    isSelected: false
+                )
+            }
+            .sorted { $0.sizeBytes > $1.sizeBytes }
+
+        // 2. 三阶段零误判重复文件检测（仅比较逻辑字节数完全一致且 >= minimumDuplicateBytes 的常规文件）
+        let dupCandidates = candidates.filter { $0.logicalBytes >= minimumDuplicateBytes }
+        let duplicateGroups = detectExactDuplicates(
+            candidates: dupCandidates,
+            autoSelectExtraDuplicates: autoSelectExtraDuplicates
+        )
+
+        return ScanReport(largeFiles: largeItems, duplicateGroups: duplicateGroups)
+    }
+
+    // MARK: - 安全常规文件枚举（自动跳过软链、隐藏目录与一切 macOS 包结构）
+
+    private static func enumerateSafeRegularFiles(
+        in roots: [URL],
+        homeDir: String,
+        minInterestedBytes: Int64
+    ) -> [CandidateFile] {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [
+            .isRegularFileKey,
+            .isDirectoryKey,
+            .isSymbolicLinkKey,
+            .isPackageKey,
+            .fileSizeKey,
+            .totalFileAllocatedSizeKey,
+            .fileAllocatedSizeKey,
+            .contentModificationDateKey
+        ]
+
+        var seenPaths = Set<String>()
+        var results: [CandidateFile] = []
+
+        for root in roots {
+            guard let enumerator = fm.enumerator(
+                at: root,
+                includingPropertiesForKeys: keys,
+                options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                errorHandler: { _, _ in true }
+            ) else { continue }
+
+            for case let url as URL in enumerator {
+                guard let vals = try? url.resourceValues(forKeys: Set(keys)) else { continue }
+
+                if vals.isSymbolicLink == true {
+                    enumerator.skipDescendants()
+                    continue
+                }
+
+                let nameLower = url.lastPathComponent.lowercased()
+                let extLower = url.pathExtension.lowercased()
+
+                if vals.isDirectory == true {
+                    if vals.isPackage == true
+                        || skippedDirectoryNames.contains(nameLower)
+                        || skippedBundleExtensions.contains(extLower) {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
+
+                guard vals.isRegularFile == true, vals.isPackage != true else { continue }
+
+                let logicalSize = Int64(vals.fileSize ?? 0)
+                let allocSize = Int64(vals.totalFileAllocatedSize ?? vals.fileAllocatedSize ?? vals.fileSize ?? 0)
+                guard max(logicalSize, allocSize) >= minInterestedBytes else { continue }
+
+                let std = url.standardizedFileURL
+                guard !seenPaths.contains(std.path) else { continue }
+                guard SafetyGuard.rejectionReasonForUserExplicitFile(for: std, allowedScanRoots: roots, homeDir: homeDir) == nil else {
+                    continue
+                }
+
+                seenPaths.insert(std.path)
+                results.append(
+                    CandidateFile(
+                        url: std,
+                        logicalBytes: logicalSize,
+                        allocatedBytes: allocSize,
+                        lastModified: vals.contentModificationDate
+                    )
+                )
+            }
+        }
+
+        return results
+    }
+
+    // MARK: - 三级流水线精确去重（字节大小分组 -> 首尾 64KB 预哈希 -> 全量流式 SHA-256）
+
+    private static func detectExactDuplicates(
+        candidates: [CandidateFile],
+        autoSelectExtraDuplicates: Bool
+    ) -> [DuplicateFileGroup] {
+        // 阶段 1：按逻辑精确字节数分组（唯一字节大小直接 O(1) 排除，零磁盘读取）
+        var byExactSize: [Int64: [CandidateFile]] = [:]
+        for cand in candidates where cand.logicalBytes > 0 {
+            byExactSize[cand.logicalBytes, default: []].append(cand)
+        }
+
+        var confirmedGroups: [DuplicateFileGroup] = []
+
+        for (exactSize, sameSizeFiles) in byExactSize where sameSizeFiles.count >= 2 {
+            // 阶段 2：首尾各 64KB 快速采样哈希预筛，秒级过滤同体积不同内容文件
+            var byPartialHash: [String: [CandidateFile]] = [:]
+            for file in sameSizeFiles {
+                if let partial = computeHeadTailSampleHash(url: file.url, fileSize: exactSize) {
+                    byPartialHash[partial, default: []].append(file)
+                }
+            }
+
+            // 阶段 3：对通过预筛的候选执行 1MB 分块全文件流式 SHA-256 哈希，确保 100% 字节级一致
+            for (_, partialMatches) in byPartialHash where partialMatches.count >= 2 {
+                var byFullSHA256: [String: [CandidateFile]] = [:]
+                for file in partialMatches {
+                    if let fullHex = computeFullStreamSHA256(url: file.url) {
+                        byFullSHA256[fullHex, default: []].append(file)
+                    }
+                }
+
+                for (shaHex, identicalFiles) in byFullSHA256 where identicalFiles.count >= 2 {
+                    // 挑选最适合作为保留原件的一份：优先不含 "(1)" / "copy" / "副本" 字样、其次修改时间最早、路径最短的文件
+                    let sortedForKeep = identicalFiles.sorted { lhs, rhs in
+                        let lCopyPenalty = looksLikeCopyFileName(lhs.url.deletingPathExtension().lastPathComponent) ? 1 : 0
+                        let rCopyPenalty = looksLikeCopyFileName(rhs.url.deletingPathExtension().lastPathComponent) ? 1 : 0
+                        if lCopyPenalty != rCopyPenalty {
+                            return lCopyPenalty < rCopyPenalty
+                        }
+                        let lDate = lhs.lastModified ?? .distantFuture
+                        let rDate = rhs.lastModified ?? .distantFuture
+                        if lDate != rDate {
+                            return lDate < rDate
+                        }
+                        return lhs.url.path.count < rhs.url.path.count
+                    }
+
+                    let members: [DuplicateFileMember] = sortedForKeep.enumerated().map { idx, cand in
+                        let isKeepOriginal = (idx == 0)
+                        return DuplicateFileMember(
+                            id: cand.url.path,
+                            url: cand.url,
+                            fileName: cand.url.lastPathComponent,
+                            lastModified: cand.lastModified,
+                            isRecommendedKeep: isKeepOriginal,
+                            isSelected: isKeepOriginal ? false : autoSelectExtraDuplicates
+                        )
+                    }
+
+                    let displayBytes = max(sortedForKeep[0].allocatedBytes, exactSize)
+                    confirmedGroups.append(
+                        DuplicateFileGroup(
+                            id: shaHex,
+                            sha256Hex: shaHex,
+                            displayTitle: sortedForKeep[0].url.lastPathComponent,
+                            eachSizeBytes: displayBytes,
+                            members: members
+                        )
+                    )
+                }
+            }
+        }
+
+        return confirmedGroups.sorted { lhs, rhs in
+            if lhs.reclaimableBytes != rhs.reclaimableBytes {
+                return lhs.reclaimableBytes > rhs.reclaimableBytes
+            }
+            return lhs.eachSizeBytes > rhs.eachSizeBytes
+        }
+    }
+
+    private static func computeHeadTailSampleHash(url: URL, fileSize: Int64) -> String? {
+        let sampleLen = 65_536
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+
+        var hasher = SHA256()
+        var sizeLE = fileSize.littleEndian
+        withUnsafeBytes(of: &sizeLE) { hasher.update(bufferPointer: $0) }
+
+        if fileSize <= Int64(sampleLen * 2) {
+            guard let allData = try? fh.readToEnd() else { return nil }
+            hasher.update(data: allData)
+        } else {
+            guard let headData = try? fh.read(upToCount: sampleLen) else { return nil }
+            hasher.update(data: headData)
+            let tailOffset = UInt64(fileSize - Int64(sampleLen))
+            try? fh.seek(toOffset: tailOffset)
+            guard let tailData = try? fh.read(upToCount: sampleLen) else { return nil }
+            hasher.update(data: tailData)
+        }
+
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func computeFullStreamSHA256(url: URL) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+
+        var hasher = SHA256()
+        let chunkSize = 1_048_576 // 1 MB 流式分块，恒定极低内存占用
+        while true {
+            let chunk: Data? = autoreleasepool {
+                try? fh.read(upToCount: chunkSize)
+            }
+            guard let data = chunk, !data.isEmpty else { break }
+            hasher.update(data: data)
+        }
+
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func looksLikeCopyFileName(_ stem: String) -> Bool {
+        let lower = stem.lowercased()
+        if lower.contains("副本") || lower.contains(" copy") || lower.hasSuffix("-copy") {
+            return true
+        }
+        if lower.range(of: #"\s*\(\d+\)$"#, options: .regularExpression) != nil {
+            return true
+        }
+        return false
+    }
+
+    private static func classifyFileCategory(_ url: URL) -> LargeFileCategory {
+        let ext = url.pathExtension.lowercased()
+        let videoAudioExts: Set<String> = ["mp4", "mov", "mkv", "avi", "webm", "m4v", "flv", "ts", "mp3", "wav", "flac", "m4a"]
+        let diskInstallerExts: Set<String> = ["dmg", "pkg", "iso", "img", "ipsw", "ova", "vmdk", "qcow2"]
+        let archiveExts: Set<String> = ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst"]
+
+        if videoAudioExts.contains(ext) { return .videoAndAudio }
+        if diskInstallerExts.contains(ext) { return .diskAndInstaller }
+        if archiveExts.contains(ext) { return .archiveBundle }
+        return .documentAndData
+    }
+}

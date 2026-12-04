@@ -42,23 +42,29 @@ open /Applications/MacAppCleaner.app
 ## Key Features
 
 - **Deep App Uninstaller with Combined Size Sorting**: Combines `Info.plist`, code-signing `TeamIdentifier` (`Security.framework`), and installer receipts (`/var/db/receipts/*.bom`) into 3 confidence tiers (`Exact`, `High`, `Heuristic`), pre-computing `"App Bundle + Associated Leftovers"` total disk usage in the background.
+- **Daily System & App Junk Cleaner (Zero Logout / Zero Chat Loss)**: Reclaims third-party app caches (`~/Library/Caches`), pure sandbox caches (`Data/Library/Caches`, strictly isolating chat databases and `Data/Documents`), historical crash dumps (`DiagnosticReports`), stale saved window states, and forgotten `~/Downloads/*.dmg|*.pkg` installers (unchecked by default).
+- **Large File Radar & Cryptographic SHA-256 Duplicate Finder**: Pinpoints large files (50MB–1GB+ thresholds) while skipping `.app`, `.photoslibrary`, and `.git` bundles; detects 100% byte-identical duplicates via a 3-stage `Exact Size → Head/Tail Sample → Full Streaming SHA-256` pipeline with a hard **Keep-At-Least-One-Original** lock.
 - **3-in-1 Developer Space Cleaner**:
   - **Global IDE & Package Caches**: Automatically locks the highest installed version of JetBrains IDEs (`Rider`, `IntelliJ`, `PyCharm`, `GoLand`, `WebStorm`) while selecting legacy version caches/logs; cleans `SwiftPM`, `CocoaPods`, `Homebrew`, `npm` (preserving `~/.npmrc` auth tokens), and `.NET NuGet` HTTP caches.
   - **Stale Project Build Artifacts**: Scans `node_modules`, `.NET bin/obj`, `Swift .build`, `.next/.nuxt`, and `target/.gradle` in projects untouched for 7/14/**30**/60/90+ days, strictly verifying sibling manifest files (`.csproj`, `package.json`, `Package.swift`, `Cargo.toml`) so handwritten `bin` script folders are never touched.
   - **iOS Simulator & Docker Disk Inspector**: Detects unavailable/idle `CoreSimulator` devices and `dyld` caches (locking booted simulators); hard-locks `Docker.raw` / `OrbStack` / `Colima` virtual disk images to prevent database volume loss while offering volume-safe `docker image/builder prune`.
 - **Orphaned Leftovers & Launch Services Inspector**: Cross-references `/Applications`, `~/Applications`, and Spotlight (`mdfind`) to clean remnants of previously trashed apps, broken `LaunchAgents`/`LaunchDaemons`, `PrivilegedHelperTools`, and `.pkg` receipts (gracefully running `launchctl bootout` beforehand).
 - **Menu Bar Guardian (`SMAppService`) & `~/.Trash` Watcher**: Silent menu-bar residency on login; automatically prompts to clean associated leftovers when an app is dragged to Trash (ignoring app-upgrade overwrites).
-- **Interactive 53-Check Safety Boundary Audit**: Built-in `SafetyGuard` enforcing a bidirectional **Positive Scope Allowlist + System/Personal Data Blocklist**, verifiable anytime in-app or via `--self-test`.
+- **Interactive 62-Check Safety Boundary Audit**: Built-in `SafetyGuard` enforcing a bidirectional **Positive Scope Allowlist + System/Personal Data Blocklist**, verifiable anytime in-app or via `--self-test`.
 
 ## Usage Guide
 
-The sidebar contains 7 modules. Scanning is always an explicit, on-demand action — nothing runs silently in the background.
+The sidebar contains 9 modules. Scanning is always an explicit, on-demand action — nothing runs silently in the background.
 
 ### Deep App Uninstaller
 - Opening the module immediately lists third-party apps under `/Applications` and `~/Applications` (bundled Apple apps excluded) and concurrently computes the "bundle + associated leftovers" footprint of each app in the background.
 - The search field filters by display name, bundle name, and bundle identifier; the sort menu switches between combined size / leftovers size / bundle size / name / recently updated.
 - Selecting an app lists its leftovers grouped by **Exact**, **High**, and **Heuristic** confidence. Heuristic items are unchecked by default and must be opted into manually.
 - Clicking clean opens a confirmation checklist; confirmed items are all moved to the Trash.
+
+### Daily System Junk & Large/Duplicate File Cleaner
+- **Daily Junk Cleaner**: Separates safe regenerable caches/logs from running apps' caches; `~/Downloads` `.dmg`/`.pkg` installers remain unchecked by default until reviewed.
+- **Large & Duplicate Cleaner**: Scan user-chosen folders (such as `~/Downloads` or `~/Movies`) with customizable thresholds; in the SHA-256 Duplicate tab, at least one original copy in every group is hard-locked from selection so you can never accidentally delete all copies.
 
 ### Developer Cache & Project Cleaner
 Three sub-tabs:
@@ -78,7 +84,7 @@ Lists third-party `LaunchDaemons`, `LaunchAgents`, `PrivilegedHelperTools`, and 
 - Optionally hide the Dock icon when the window closes, keeping only the menu bar entry that can summon the main window at any time.
 
 ### Safety Boundary Audit
-- Runs all 53 regression checks in one click and reports pass/block reasoning per check.
+- Runs all 62 regression checks in one click and reports pass/block reasoning per check.
 - The custom path probe is a read-only sandbox simulation: type any path to see whether it hits the positive allowlist or the blocklist, without performing any file operation.
 
 ### Cleanup Audit Log
