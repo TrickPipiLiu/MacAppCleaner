@@ -12,50 +12,54 @@ permissions:
 
 jobs:
   build-and-audit:
-    name: Build Release & Run 65 Safety Checks
+    name: Build Universal App & Run Safety Audit Suite
     runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build MacAppCleaner.app & execute 65 safety self-tests
+      - name: Verify Git tag matches Info.plist version (on release tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          EXPECTED_TAG="v${PLIST_VER}"
+          if [[ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]]; then
+            echo "❌ Tag (${GITHUB_REF_NAME}) 与 Info.plist CFBundleShortVersionString (${PLIST_VER}) 不一致！" >&2
+            exit 1
+          fi
+          echo "✓ 版本号一致性核验通过: ${GITHUB_REF_NAME}"
+
+      - name: Build Universal MacAppCleaner.app & execute full safety self-tests
         run: |
           chmod +x scripts/build_app.sh scripts/build_dmg.sh
           ./scripts/build_app.sh
           codesign --verify --deep --strict dist/MacAppCleaner.app
+          ARCHS="$(lipo -archs dist/MacAppCleaner.app/Contents/MacOS/MacAppCleaner)"
+          echo "Built architectures: $ARCHS"
+          if [[ "$ARCHS" != *"arm64"* ]] || [[ "$ARCHS" != *"x86_64"* ]]; then
+            echo "❌ Release 可执行文件缺少双架构切片: $ARCHS" >&2
+            exit 1
+          fi
 
-      - name: Package DMG & Novice-Friendly ZIP on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Package & verify DMG (.VolumeIcon.icns) and clean ZIP via unified build_dmg.sh
         run: |
-          GUIDE_NAME="首次打不开请点我（图文指南）.pdf"
-          ASSET_TMP="$(mktemp -d)"
-          swift scripts/generate_dmg_assets.swift "$ASSET_TMP/background.png" "$ASSET_TMP/$GUIDE_NAME"
+          ./scripts/build_dmg.sh --skip-build
+          ls -lh dist/MacAppCleaner.dmg dist/MacAppCleaner.zip dist/MacAppCleaner.dmg.sha256 dist/MacAppCleaner.zip.sha256
 
-          # 1. 组装 DMG（不给无公证 DMG 添加 Ad-hoc 签名，防止 macOS 直接拦截 .dmg 挂载！）
-          STAGE_DMG_DIR="$(mktemp -d)"
-          ditto dist/MacAppCleaner.app "$STAGE_DMG_DIR/MacAppCleaner.app"
-          cp "$ASSET_TMP/$GUIDE_NAME" "$STAGE_DMG_DIR/$GUIDE_NAME"
-          ln -s /Applications "$STAGE_DMG_DIR/Applications"
-          xattr -cr "$STAGE_DMG_DIR" 2>/dev/null || true
-          hdiutil create \
-            -volname "MacAppCleaner" \
-            -srcfolder "$STAGE_DMG_DIR" \
-            -ov \
-            -format UDZO \
-            -imagekey zlib-level=9 \
-            dist/MacAppCleaner.dmg
+          # 1. 校验 ZIP 不含 __MACOSX / ._* 噪音条目
+          if unzip -l dist/MacAppCleaner.zip | grep -q "__MACOSX"; then
+            echo "❌ ZIP 包含冗余 __MACOSX 资源分支噪音条目！" >&2
+            exit 1
+          fi
 
-          # 2. 同步组装免拦解压版 MacAppCleaner.zip（归档实用工具双击直接解压不弹拦截框）
-          ZIP_ROOT="$(mktemp -d)/MacAppCleaner"
-          mkdir -p "$ZIP_ROOT"
-          ditto dist/MacAppCleaner.app "$ZIP_ROOT/MacAppCleaner.app"
-          cp "$ASSET_TMP/$GUIDE_NAME" "$ZIP_ROOT/$GUIDE_NAME"
-          ln -s /Applications "$ZIP_ROOT/Applications"
-          xattr -cr "$ZIP_ROOT" 2>/dev/null || true
-          ditto -c -k --sequesterRsrc --keepParent "$ZIP_ROOT" dist/MacAppCleaner.zip
-
-          shasum -a 256 dist/MacAppCleaner.dmg > dist/MacAppCleaner.dmg.sha256
-          shasum -a 256 dist/MacAppCleaner.zip > dist/MacAppCleaner.zip.sha256
+          # 2. 挂载最终只读 DMG 核验自定义卷图标 .VolumeIcon.icns、软链与应用包完整性
+          ATTACH_INFO="$(hdiutil attach -readonly -noverify -noautoopen dist/MacAppCleaner.dmg)"
+          MNT_PATH="$(echo "$ATTACH_INFO" | awk -F '\t' '/\/Volumes\// {print $NF; exit}')"
+          test -f "$MNT_PATH/.VolumeIcon.icns" || { hdiutil detach "$MNT_PATH" -force || true; echo "❌ DMG 缺失 .VolumeIcon.icns！" >&2; exit 1; }
+          test -d "$MNT_PATH/MacAppCleaner.app" || { hdiutil detach "$MNT_PATH" -force || true; echo "❌ DMG 缺失 MacAppCleaner.app！" >&2; exit 1; }
+          test -L "$MNT_PATH/Applications" || { hdiutil detach "$MNT_PATH" -force || true; echo "❌ DMG 缺失 Applications 软链！" >&2; exit 1; }
+          hdiutil detach "$MNT_PATH" -quiet -force || true
+          echo "✓ DMG 卷图标 (.VolumeIcon.icns) 与纯净 ZIP 结构核验全部通过"
 
       - name: Upload GitHub Release assets with Novice Guide
         if: startsWith(github.ref, 'refs/tags/v')
@@ -63,7 +67,7 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            ### 📦 小白用户 30 秒傻瓜式安装指南（必看）
+            ### 📦 小白用户 30 秒傻瓜式安装指南（Apple Silicon & Intel 通用双架构版）
 
             由于本软件为免费开源项目（未向苹果缴纳每年 $99 商业开发者证书年费），从浏览器下载后**首次打开**如果弹出「未打开 / Apple 无法验证」，请按下面 **3 步纯鼠标操作**即可（仅第一次需要，之后永久正常秒开）：
 

@@ -14,6 +14,8 @@ Package.resolved
 dist/
 *.app
 *.dmg
+*.zip
+*.sha256
 *.icns
 
 # Xcode / IDE files

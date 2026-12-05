@@ -10,20 +10,57 @@ FINAL_APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 
 # 可选环境变量：若配置了付费 Apple Developer ID Application 证书名称，自动启用 Hardened Runtime 正式签名（供公证零弹窗分发）
 SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
+UNIVERSAL_BUILD=true
+
+for arg in "$@"; do
+  case "$arg" in
+    --native-only)
+      UNIVERSAL_BUILD=false
+      ;;
+    -h|--help)
+      echo "用法: ./scripts/build_app.sh [--native-only]"
+      echo "  默认构建 Apple Silicon (arm64) + Intel (x86_64) 通用双架构 Release 应用包"
+      echo "  --native-only  仅编译当前本机单架构（供本地快速调试）"
+      exit 0
+      ;;
+    *)
+      echo "❌ 未知参数: ${arg}" >&2
+      exit 1
+      ;;
+  esac
+done
 
 SWIFTPM_CACHE="${TMPDIR:-/tmp}/macappcleaner-swiftpm-cache"
 MODULE_CACHE="${TMPDIR:-/tmp}/macappcleaner-clang-module-cache"
 mkdir -p "$SWIFTPM_CACHE" "$MODULE_CACHE" "$DIST_DIR"
 
-echo "[1/4] 编译 Release 原生二进制..."
+ARCH_FLAGS=()
+if [[ "$UNIVERSAL_BUILD" == "true" ]]; then
+  ARCH_FLAGS=(--arch arm64 --arch x86_64)
+  echo "[1/4] 编译 Universal 通用双架构 (arm64 + x86_64) Release 原生二进制..."
+else
+  echo "[1/4] 编译本机单架构 Release 原生二进制..."
+fi
+
 swift build -c release \
   --disable-sandbox \
+  "${ARCH_FLAGS[@]}" \
   --cache-path "$SWIFTPM_CACHE/cache" \
   --config-path "$SWIFTPM_CACHE/config" \
   --security-path "$SWIFTPM_CACHE/security" \
   -Xswiftc -module-cache-path -Xswiftc "$MODULE_CACHE"
 
-BIN_PATH="$(swift build -c release --disable-sandbox --cache-path "$SWIFTPM_CACHE/cache" --config-path "$SWIFTPM_CACHE/config" --security-path "$SWIFTPM_CACHE/security" --show-bin-path)/$APP_NAME"
+BIN_DIR="$(swift build -c release --disable-sandbox "${ARCH_FLAGS[@]}" --cache-path "$SWIFTPM_CACHE/cache" --config-path "$SWIFTPM_CACHE/config" --security-path "$SWIFTPM_CACHE/security" --show-bin-path)"
+BIN_PATH="$BIN_DIR/$APP_NAME"
+
+if [[ "$UNIVERSAL_BUILD" == "true" ]]; then
+  FILE_DESC="$(file "$BIN_PATH")"
+  if [[ "$FILE_DESC" != *"arm64"* ]] || [[ "$FILE_DESC" != *"x86_64"* ]]; then
+    echo "❌ 通用二进制架构校验失败（期望同时包含 arm64 与 x86_64）：$FILE_DESC" >&2
+    exit 1
+  fi
+  echo "   ✓ 双架构校验通过: arm64 + x86_64 Universal Binary"
+fi
 
 echo "[2/4] 运行内置安全防线自检..."
 "$BIN_PATH" --self-test

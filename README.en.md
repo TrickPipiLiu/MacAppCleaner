@@ -5,22 +5,22 @@
 ![Platform](https://img.shields.io/badge/platform-macOS%2014.0%2B-blue)
 ![Swift](https://img.shields.io/badge/swift-5.10-orange)
 
-**Native Swift macOS Deep App Uninstaller, Developer Cache Cleaner & System Guardian**
+**Native Swift macOS One-Click Smart Care, Deep App Uninstaller, Space Lens Radar, Universal Binary Thinner & Developer Cleaner**
 
 [简体中文](./README.md) · [English](./README.en.md) · [MIT License](./LICENSE)
 
-- **Platform**: macOS 14.0+ (Apple Silicon & Intel)
-- **Stack**: 100% native public Apple frameworks (`SwiftUI`, `AppKit`, `Security`, `ServiceManagement`), zero third-party dependencies
-- **Safety & Privacy**: Zero network/telemetry calls, zero `rm -rf` destructive calls, 100% Trash-based cleanup
+- **Platform**: macOS 14.0+ (**Universal Binary: Apple Silicon `arm64` + Intel `x86_64`**)
+- **Stack**: 100% native public Apple frameworks (`SwiftUI`, `AppKit`, `Security`, `ServiceManagement`, `CryptoKit`, `UserNotifications`), zero third-party dependencies and zero `xcselect` developer-tools popups
+- **Safety & Privacy**: Novice-proof anti-misoperation design, zero network/telemetry calls, zero `rm -rf` destructive calls, 100% Trash-backed cleanup with one-click **Put Back** restoration
 
 ## Table of Contents
 
 - [Quick Start](#quick-start)
 - [Key Features](#key-features)
-- [Usage Guide](#usage-guide)
+- [Keyboard Shortcuts](#keyboard-shortcuts)
 - [Safety Design](#safety-design)
 - [Command-Line Self-Test](#command-line-self-test)
-- [Installation & Packaging](#installation--packaging)
+- [Build & Packaging](#build--packaging)
 - [Project Layout](#project-layout)
 - [FAQ](#faq)
 - [Contributing](#contributing)
@@ -28,170 +28,113 @@
 
 ## Quick Start
 
-1. Download `MacAppCleaner.dmg` from [Releases](https://github.com/TrickPipiLiu/MacAppCleaner/releases) and drag it into `Applications`.
-2. Clear the quarantine attribute before the first launch (open-source builds are ad-hoc signed without Apple notarization):
+1. Download `MacAppCleaner.zip` or `MacAppCleaner.dmg` from [Releases](https://github.com/TrickPipiLiu/MacAppCleaner/releases) and drag `MacAppCleaner` into `Applications`.
+2. Because open-source builds are ad-hoc signed without paid Apple notarization, approve first launch via **System Settings → Privacy & Security → Open Anyway**, or run:
 
 ```bash
-xattr -cr /Applications/MacAppCleaner.app
-open /Applications/MacAppCleaner.app
+xattr -cr /Applications/MacAppCleaner.app && open /Applications/MacAppCleaner.app
 ```
 
-3. Grant `MacAppCleaner` **Full Disk Access** under System Settings → Privacy & Security, otherwise protected paths such as `~/Library/Containers` will not be scanned completely.
-4. Pick a module in the sidebar → scan → select entries → confirm cleanup. Every deletion only moves files to the Trash.
+3. Grant **Full Disk Access** under System Settings → Privacy & Security so protected sandbox paths such as `~/Library/Containers` can be scanned completely.
 
 ## Key Features
 
-- **Deep App Uninstaller with Combined Size Sorting**: Combines `Info.plist`, code-signing `TeamIdentifier` (`Security.framework`), and installer receipts (`/var/db/receipts/*.bom`) into 3 confidence tiers (`Exact`, `High`, `Heuristic`), pre-computing `"App Bundle + Associated Leftovers"` total disk usage in the background.
-- **Daily System & App Junk Cleaner (Zero Logout / Zero Chat Loss)**: Reclaims third-party app caches (`~/Library/Caches`), pure sandbox caches (`Data/Library/Caches`, strictly isolating chat databases and `Data/Documents`), historical crash dumps (`DiagnosticReports`), stale saved window states, and forgotten `~/Downloads/*.dmg|*.pkg` installers (unchecked by default).
-- **Large File Radar & Cryptographic SHA-256 Duplicate Finder**: Pinpoints large files (50MB–1GB+ thresholds) while skipping `.app`, `.photoslibrary`, and `.git` bundles; detects 100% byte-identical duplicates via a 3-stage `Exact Size → Head/Tail Sample → Full Streaming SHA-256` pipeline with a hard **Keep-At-Least-One-Original** lock.
-- **3-in-1 Developer Space Cleaner**:
-  - **Global IDE & Package Caches**: Automatically locks the highest installed version of JetBrains IDEs (`Rider`, `IntelliJ`, `PyCharm`, `GoLand`, `WebStorm`) while selecting legacy version caches/logs; cleans `SwiftPM`, `CocoaPods`, `Homebrew`, `npm` (preserving `~/.npmrc` auth tokens), and `.NET NuGet` HTTP caches.
-  - **Stale Project Build Artifacts**: Scans `node_modules`, `.NET bin/obj`, `Swift .build`, `.next/.nuxt`, and `target/.gradle` in projects untouched for 7/14/**30**/60/90+ days, strictly verifying sibling manifest files (`.csproj`, `package.json`, `Package.swift`, `Cargo.toml`) so handwritten `bin` script folders are never touched.
-  - **iOS Simulator & Docker Disk Inspector**: Detects unavailable/idle `CoreSimulator` devices and `dyld` caches (locking booted simulators); hard-locks `Docker.raw` / `OrbStack` / `Colima` virtual disk images to prevent database volume loss while offering volume-safe `docker image/builder prune`.
-- **Orphaned Leftovers & Launch Services Inspector**: Cross-references `/Applications`, `~/Applications`, and Spotlight (`mdfind`) to clean remnants of previously trashed apps, broken `LaunchAgents`/`LaunchDaemons`, `PrivilegedHelperTools`, and `.pkg` receipts (gracefully running `launchctl bootout` beforehand).
-- **Menu Bar Guardian (`SMAppService`) & `~/.Trash` Watcher**: Silent menu-bar residency on login; automatically prompts to clean associated leftovers when an app is dragged to Trash (ignoring app-upgrade overwrites).
-- **Interactive 62-Check Safety Boundary Audit**: Built-in `SafetyGuard` enforcing a bidirectional **Positive Scope Allowlist + System/Personal Data Blocklist**, verifiable anytime in-app or via `--self-test`.
+- **One-Click Smart Care (100% Pure-Cache Home Overview)**: Concurrently scans 5 zero-risk cache domains (closed-app & sandbox caches, crash/diagnostic logs, offline package caches, superseded AI editor extensions, and orphaned pure caches) while strictly isolating chat histories, credentials, documents, and installers.
+- **Deep App Uninstaller (Drag & Drop `.app`, Source Badges & Reinstall Keep-Data Mode)**:
+  - Drag any third-party `.app` (from `/Applications`, `~/Downloads`, or `~/Desktop`) onto the window or Dock icon to inspect associated leftovers instantly.
+  - Labels **App Store** vs. **External** install sources, pre-computes `"App Bundle + Associated Leftovers"` combined sizes, and offers a **Reinstall Keep-Data** preset protecting local chat histories and databases.
+- **Pure-Swift Universal Binary Thinner**: Strips redundant architecture slices using a native Mach-O Fat parser/slicer (zero dependency on `/usr/bin/lipo`), skips `_CodeSignature/CodeResources` raw-hash sealed files, shields Mac App Store apps, and enforces APFS copy-on-write backups in Trash for instant rollback.
+- **Interactive Space Lens Radar & SHA-256 Duplicate Finder**:
+  - Single-pass POSIX `fts_open` donut radar excluding dataless iCloud placeholders (`SF_DATALESS`), paired with plain-language directory guidance and personal-folder deletion locks.
+  - 3-stage `Exact Size → Head/Tail Sample → Full Streaming SHA-256` duplicate detector that skips `.utm`/`.pvm` VM bundles, blocks `.kdbx`/`.keychain-db` vaults, never auto-selects `.sqlite`/`.db` files, and locks at least one original per group.
+- **4-in-1 Developer & AI Model Cleaner**: Covers JetBrains legacy versions (locking the highest installed version), `SwiftPM`/`CocoaPods`/`Homebrew`/`npm`/`NuGet` caches, 30-day stale project build artifacts (`node_modules`, `.NET bin/obj`, `Swift .build`), `CoreSimulator` & volume-safe Docker pruning, plus `Cursor`/`VS Code`/`Windsurf`/`Trae` old extension deduplication and `Ollama` (reference-counted shared blob protection) / `HuggingFace` / `LM Studio` model inspection.
+- **macOS First-Aid Toolbox & Time Machine Local Snapshot Thinner**: Inspects and reclaims `com.apple.TimeMachine.*.local` APFS snapshots (`tmutil`) without touching external backups, alongside 6 zero-file-deletion repair tools (Flush DNS, Rebuild LaunchServices Open-With menu, Reset QuickLook thumbnails, Clear user font cache, Gentle restart Finder/Dock, Scrub clipboard).
+- **Menu Bar Disk + Memory Pressure Dashboard**: Real-time APFS free space (with 6-hour deduplicated low-space alerts), Mach VM segmented memory pressure bar, and multi-process aggregated Top 3 memory hogs with **Gentle Quit** (standard AppleEvent quit prompting to save unsaved documents; core session apps excluded).
+- **Persistent Ignore Allowlist, One-Click Put Back & 78 Safety Checks**: Permanently exclude chosen apps, caches, or orphan groups; restore single entries or full batches from Cleanup History; verify all **78 bidirectional safety checks** anytime in-app or via CLI.
 
-## Usage Guide
+## Keyboard Shortcuts
 
-The sidebar contains 9 modules. Scanning is always an explicit, on-demand action — nothing runs silently in the background.
-
-### Deep App Uninstaller
-- Opening the module immediately lists third-party apps under `/Applications` and `~/Applications` (bundled Apple apps excluded) and concurrently computes the "bundle + associated leftovers" footprint of each app in the background.
-- The search field filters by display name, bundle name, and bundle identifier; the sort menu switches between combined size / leftovers size / bundle size / name / recently updated.
-- Selecting an app lists its leftovers grouped by **Exact**, **High**, and **Heuristic** confidence. Heuristic items are unchecked by default and must be opted into manually.
-- Clicking clean opens a confirmation checklist; confirmed items are all moved to the Trash.
-
-### Daily System Junk & Large/Duplicate File Cleaner
-- **Daily Junk Cleaner**: Separates safe regenerable caches/logs from running apps' caches; `~/Downloads` `.dmg`/`.pkg` installers remain unchecked by default until reviewed.
-- **Large & Duplicate Cleaner**: Scan user-chosen folders (such as `~/Downloads` or `~/Movies`) with customizable thresholds; in the SHA-256 Duplicate tab, at least one original copy in every group is hard-locked from selection so you can never accidentally delete all copies.
-
-### Developer Cache & Project Cleaner
-Three sub-tabs:
-
-- **Global Tool & Package Caches**: After scanning, filter by ecosystem (JetBrains / SwiftPM / CocoaPods / Homebrew / npm / NuGet). The currently installed highest JetBrains version's config and plugin directories are locked and called out separately — only legacy version caches and logs can be selected.
-- **Stale Project Artifacts**: Add project roots first (they are remembered and reloaded next time), then pick a staleness threshold (7 / 14 / **30 (recommended)** / 60 / 90 days, or show all). Scans validate sibling manifest files, so directories without `package.json` / `.csproj` / `Package.swift` / `Cargo.toml` are never matched.
-- **Simulators & Docker Space**: Shows each simulator instance's status (running & locked / unavailable / idle for N days) plus shared symbol cache size. The Docker section contrasts the virtual disk's APFS physical usage with its sparse logical cap and offers `prune` operations that only reclaim images and build cache without touching Volumes.
-
-### Orphaned Leftovers
-Scans for remnants outside the existing-app allowlist: orphaned `Containers` / `Group Containers`, stale preferences, and launch items pointing at missing executables. Select by group and clean.
-
-### Background Services & Receipts
-Lists third-party `LaunchDaemons`, `LaunchAgents`, `PrivilegedHelperTools`, and `/var/db/receipts`. Filters include all third-party items / orphan-only / daemons / agents / helpers / receipts. System-level daemons are stopped with `launchctl bootout` before removal, and root-owned entries require a single admin authorization.
-
-### Trash Watcher & Launch at Login
-- With launch-at-login enabled, the app stays resident in the menu bar in `.accessory` mode and watches `~/.Trash`; dragging an `.app` to the Trash triggers a prompt to clean its associated leftovers.
-- Optionally hide the Dock icon when the window closes, keeping only the menu bar entry that can summon the main window at any time.
-
-### Safety Boundary Audit
-- Runs all 62 regression checks in one click and reports pass/block reasoning per check.
-- The custom path probe is a read-only sandbox simulation: type any path to see whether it hits the positive allowlist or the blocklist, without performing any file operation.
-
-### Cleanup Audit Log
-Every cleanup records timestamp, target name, operation type, freed bytes, and a per-entry "original path → trashed path" mapping. To restore, retrieve the item from the Trash using the original path preserved in the log.
+| Shortcut | Action |
+| --- | --- |
+| `⌘R` | Refresh / rescan the active module |
+| `⌘O` | Pick an external `.app` bundle to analyze & uninstall |
+| `⌘1` – `⌘8` | Switch between the 8 core space-cleaning modules |
+| `⌘T` | Open the macOS First-Aid Toolbox |
+| `⌘9` / `⌘0` | Open Safety Audit & Ignore List / Cleanup History |
+| `Esc` or `⌘[` | Step up to parent folder in Space Lens |
 
 ## Safety Design
 
-1. **100% Trash-based cleanup**: zero `rm -rf` destructive calls across the project. Regular directories go through `FileManager.trashItem`; root-owned system remnants are moved into the user Trash under a single admin authorization with symlink-traversal protection (`/bin/mv -n --` + `/usr/sbin/chown -Rh --`), and the original paths are preserved in the audit log for restoration at any time.
-2. **Bidirectional allowlist + blocklist (`SafetyGuard`)**: every candidate path must both hit the positive allowlist of controlled cleanup directories and avoid the blocklist covering the SIP system area, `~/Documents`, Desktop, keychains, SSH keys, iCloud Drive, and developer credentials.
-3. **Zero network requests**: no analytics SDK, crash reporting, or auto-update logic; all scanning and cleaning happens 100% locally and offline.
+1. **100% Trash-backed & reversible**: Zero `rm -rf` calls on user/system targets. Every cleaned item moves to Trash with full original/trashed path tracking and one-click Put Back restoration (with overwrite protection).
+2. **Bidirectional Allowlist + Blocklist (`SafetyGuard`)**: Every candidate path must match the positive cleanup allowlist and pass the blocklist protecting SIP system paths, `~/Documents`, Desktop files, password vaults, keychains, SSH keys, iCloud Drive, container VM disks, and AI tokens.
+3. **Zero network requests**: All scanning and cleanup operations run 100% offline.
 
 ## Command-Line Self-Test
 
-Run the full safety regression suite without opening the UI — ideal for CI or pre-release validation:
+Run all 78 safety boundary and fixture regression checks headlessly:
 
 ```bash
 ./dist/MacAppCleaner.app/Contents/MacOS/MacAppCleaner --self-test
 ```
 
-A non-zero exit code means a boundary or destructive-deletion risk exists and must be fixed before shipping.
-
-## Installation & Packaging
-
-### From GitHub Releases (`.dmg`)
-1. Download `MacAppCleaner.dmg` from **Releases** (a `.sha256` checksum is provided alongside).
-2. Open the image and drag `MacAppCleaner` to `Applications`.
-3. Because open-source builds are ad-hoc signed without paid Apple Developer ID notarization, clear the quarantine attribute before first launch:
-
-```bash
-xattr -cr /Applications/MacAppCleaner.app
-open /Applications/MacAppCleaner.app
-```
-
-### Build from Source
+## Build & Packaging
 
 Requires **macOS 14.0+** with Xcode or Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
-# Build Release .app and run all 53 safety self-tests
+# 1. Build Universal (arm64 + x86_64) Release .app and run all 78 safety checks
 ./scripts/build_app.sh
 
-# Package drag-to-Applications DMG installer
+# 2. Package custom-icon DMG, clean --norsrc ZIP, and .sha256 checksums
 ./scripts/build_dmg.sh --skip-build --open
-
-# Run the safety self-test suite standalone
-./dist/MacAppCleaner.app/Contents/MacOS/MacAppCleaner --self-test
 ```
 
 ### Automated Release via GitHub Actions
 
-Push a `v*` tag and CI builds the DMG, generates the `.sha256` file, and creates a GitHub Release automatically:
+Push a `v*` tag matching `CFBundleShortVersionString` in `Resources/Info.plist`:
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.3.0
+git push origin main --tags
 ```
 
 ## Project Layout
 
 ```text
 MacAppCleaner/
-├── Package.swift                  # SwiftPM manifest (zero external deps, native frameworks only)
+├── Package.swift                  # SwiftPM manifest (zero external dependencies)
 ├── Resources/
-│   └── Info.plist                 # App metadata and minimum system version
+│   └── Info.plist                 # App metadata, version, and Dock .app drop declaration
 ├── Sources/MacAppCleaner/
-│   ├── MacAppCleanerApp.swift     # App lifecycle, chrome-less window and menu bar entry
-│   ├── Core/                      # SafetyGuard, signing/receipt parsing, scanners, trash services, 53-check suite
+│   ├── MacAppCleanerApp.swift     # App lifecycle, 84pt window chrome engine, menu bar & shortcuts
+│   ├── Core/                      # SafetyGuard, POSIX fts engine, scanners & 78-check audit suite
 │   ├── Models/                    # Data models and multi-dimensional sort rules
 │   ├── ViewModels/                # Global state orchestration and concurrent scan scheduling
-│   └── Views/                     # Nordic Slate & Royal Indigo design system and 7 feature views
+│   └── Views/                     # Nordic Slate & Royal Indigo design system & 13 feature views
 ├── scripts/
-│   ├── generate_icon.swift        # CoreGraphics / ImageIO generated AppIcon.icns
-│   ├── build_app.sh               # Release build + 53 safety checks + atomic signed .app assembly
-│   └── build_dmg.sh               # One-shot .dmg builder with Applications symlink and Retina background
-└── .github/workflows/ci.yml       # Build + audit CI; publishes a Release on version tags
+│   ├── generate_icon.swift        # CoreGraphics / ImageIO AppIcon.icns generator
+│   ├── generate_dmg_assets.swift  # Retina DMG background & novice PDF guide generator
+│   ├── build_app.sh               # Universal Release build + 78 safety checks + signed .app
+│   └── build_dmg.sh               # Unified DMG + clean ZIP + SHA-256 builder (local & CI)
+└── .github/workflows/ci.yml       # Universal build, tag-version gate, and Release publisher
 ```
 
 ## FAQ
 
-**Q: macOS says "MacAppCleaner is damaged" or "cannot verify the developer".**
-Open-source builds are ad-hoc signed, not notarized. Run `xattr -cr /Applications/MacAppCleaner.app` and reopen; functionality is unaffected.
-
 **Q: Why are some app leftovers missing from scan results?**
-`~/Library/Containers` and `Group Containers` are TCC-protected and require Full Disk Access. Grant it and rescan. Also quit the target app before scanning to avoid locked files.
-
-**Q: Does cleaning require an admin password?**
-Only root-owned system-level entries (some `LaunchDaemons`, `PrivilegedHelperTools`, `.pkg` receipts) require a single authorization. Leftovers under your home directory do not.
+`~/Library/Containers` and `Group Containers` are TCC-protected and require Full Disk Access.
 
 **Q: How do I undo a cleanup?**
-Everything is removed via the Trash. The Cleanup Audit Log keeps both the original and trashed path for every entry — drag it back to the original path to restore.
-
-**Q: Can it delete my own project files?**
-`SafetyGuard` applies bidirectional validation: a path must hit the positive allowlist and must not touch the SIP area, `~/Documents`, Desktop, keychains, SSH keys, or iCloud Drive. Project artifact scanning additionally requires sibling manifest files, so handwritten `bin` script folders are never treated as build output. You can verify any path beforehand in Safety Boundary Audit → custom path probe.
+Open **Cleanup Audit Log** in the sidebar and click **Put Back** on any single item or entire batch.
 
 **Q: Does the app access the network?**
-No. There is no network code, analytics SDK, crash reporting, or auto-update logic.
+No. There is zero networking, telemetry, or auto-update code.
 
 ## Contributing
 
-Issues and pull requests are welcome:
-
 1. Fork and create a feature branch (`git checkout -b feature/your-feature`).
-2. Make sure `./scripts/build_app.sh` passes (it runs the 53-check safety audit).
-3. If you change scanning or cleaning logic, add a matching regression case to the `SafetyGuard` suite.
-4. Open a PR describing the motivation, implementation, and verification results.
-
-Follow the Swift API Design Guidelines and reuse the design tokens in `DesignSystem.swift`; do not introduce third-party dependencies.
+2. Ensure `./scripts/build_app.sh` passes all 78 safety boundary checks.
+3. Add regression coverage in `SelfTestRunner` when modifying scanning or cleanup rules.
 
 ## License
 
