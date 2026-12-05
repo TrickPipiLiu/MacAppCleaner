@@ -13,8 +13,11 @@
 - **Stack**: 100% native public Apple frameworks (`SwiftUI`, `AppKit`, `Security`, `ServiceManagement`, `CryptoKit`, `UserNotifications`), zero third-party dependencies and zero `xcselect` developer-tools popups
 - **Safety & Privacy**: Novice-proof anti-misoperation design, zero network/telemetry calls, zero `rm -rf` destructive calls, 100% Trash-backed cleanup with one-click **Put Back** restoration
 
+![MacAppCleaner One-Click Smart Care](docs/screenshots/smart-care.png)
+
 ## Table of Contents
 
+- [Screenshots](#screenshots)
 - [Quick Start](#quick-start)
 - [Key Features](#key-features)
 - [Keyboard Shortcuts](#keyboard-shortcuts)
@@ -25,6 +28,23 @@
 - [FAQ](#faq)
 - [Contributing](#contributing)
 - [License](#license)
+
+## Screenshots
+
+| Deep App Uninstaller (Source Badges & Keep-Data Mode) | Interactive Space Lens Radar |
+| :---: | :---: |
+| ![Deep App Uninstaller](docs/screenshots/uninstaller.png) | ![Space Lens Radar](docs/screenshots/space-lens.png) |
+| **Universal Binary Thinner (Zero-lipo & APFS Backup)** | **Daily System & App Junk Cleaner** |
+| ![Universal Binary Thinner](docs/screenshots/universal-thinning.png) | ![Daily System Junk Cleaner](docs/screenshots/system-junk.png) |
+| **macOS First-Aid Toolbox & Snapshot Thinner** | **Bidirectional Safety Audit Center (80 / 80)** |
+| ![macOS First-Aid Toolbox](docs/screenshots/system-toolbox.png) | ![Safety Audit Center](docs/screenshots/safety-audit.png) |
+
+<details>
+<summary>Show more: Orphan Remnant Deep Scanner</summary>
+
+![Orphan Remnant Scanner](docs/screenshots/orphan-cleaner.png)
+
+</details>
 
 ## Quick Start
 
@@ -103,6 +123,7 @@ git push origin main --tags
 ```text
 MacAppCleaner/
 ├── Package.swift                  # SwiftPM manifest (zero external dependencies)
+├── docs/screenshots/              # README UI screenshots (excluded from .app bundle)
 ├── Resources/
 │   └── Info.plist                 # App metadata, version, and Dock .app drop declaration
 ├── Sources/MacAppCleaner/

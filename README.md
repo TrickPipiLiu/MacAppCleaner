@@ -9,12 +9,15 @@
 
 [简体中文](./README.md) · [English](./README.en.md) · [MIT License](./LICENSE)
 
-- **运行平台**：macOS 14.0+（Apple Silicon / Intel）
+- **运行平台**：macOS 14.0+（Universal 双架构：Apple Silicon `arm64` + Intel `x86_64`）
 - **技术架构**：纯 Apple 公开原生框架（`SwiftUI` + `AppKit` + `Security` + `ServiceManagement` + `CryptoKit` + `UserNotifications`），零第三方依赖、零 `xcselect` 命令行工具弹窗依赖
 - **隐私与安全**：面向小白全方位防误伤设计、零联网遥测、零 `rm -rf` 物理直删、支持单条/整批 **「一键放回原处」** 还原
 
+![MacAppCleaner 一键安全体检首页](docs/screenshots/smart-care.png)
+
 ## 目录
 
+- [界面预览](#界面预览)
 - [小白 30 秒安装指南（必看）](#小白-30-秒安装指南必看)
 - [核心特性](#核心特性)
 - [快捷键速查](#快捷键速查)
@@ -25,6 +28,23 @@
 - [常见问题](#常见问题)
 - [参与贡献](#参与贡献)
 - [开源协议](#开源协议)
+
+## 界面预览
+
+| 应用连根卸载（来源标记 + 防丢数据） | 磁盘空间透视雷达（占比圆环 + 目录解读） |
+| :---: | :---: |
+| ![应用连根卸载](docs/screenshots/uninstaller.png) | ![磁盘空间透视雷达](docs/screenshots/space-lens.png) |
+| **应用架构无损瘦身（原生剥离 + 原版备份）** | **日常系统与应用垃圾清理（零退登）** |
+| ![应用架构无损瘦身](docs/screenshots/universal-thinning.png) | ![日常系统与应用垃圾清理](docs/screenshots/system-junk.png) |
+| **macOS 实用急救工具箱（快照释放 + 六大修复）** | **双向安全边界自检中心（80 / 80 全绿）** |
+| ![macOS 实用急救工具箱](docs/screenshots/system-toolbox.png) | ![双向安全边界自检中心](docs/screenshots/safety-audit.png) |
+
+<details>
+<summary>展开查看：孤儿残留深度扫描界面</summary>
+
+![孤儿残留深度扫描](docs/screenshots/orphan-cleaner.png)
+
+</details>
 
 ## 小白 30 秒安装指南（必看）
 
@@ -123,6 +143,7 @@ git push origin main --tags
 ```text
 MacAppCleaner/
 ├── Package.swift                  # SwiftPM 包定义（零外部依赖，纯系统原生框架）
+├── docs/screenshots/              # README 界面预览截图（不打入 .app 包体）
 ├── Resources/
 │   └── Info.plist                 # 应用元数据、版本号与 Dock 拖放 .app 声明
 ├── Sources/MacAppCleaner/
