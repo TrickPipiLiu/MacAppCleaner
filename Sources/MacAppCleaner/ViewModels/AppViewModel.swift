@@ -3,6 +3,7 @@ import SwiftUI
 import AppKit
 
 enum SidebarSection: String, CaseIterable, Identifiable {
+    case smartCare = "一键安全体检"
     case uninstaller = "应用连根卸载"
     case universalThinning = "应用架构瘦身"
     case systemJunk = "日常垃圾清理"
@@ -19,6 +20,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .smartCare: return "bolt.heart.fill"
         case .uninstaller: return "square.grid.2x2.fill"
         case .universalThinning: return "cpu.fill"
         case .systemJunk: return "wand.and.stars"
@@ -35,6 +37,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .smartCare: return "纯安全缓存一键总览 · 零风险"
         case .uninstaller: return "按本体 + 残留总体积排序"
         case .universalThinning: return "剥离跨芯片冗余指令 · 支持还原"
         case .systemJunk: return "应用缓存 · 崩溃日志 · 残留安装包"
@@ -79,7 +82,14 @@ final class AppViewModel: ObservableObject {
     private static let savedProjectRootsKey = "MacAppCleaner.SavedProjectWorkspaceRoots"
     private static let savedLargeDupRootsKey = "MacAppCleaner.SavedLargeDuplicateScanRoots"
 
-    @Published var selectedSection: SidebarSection = .uninstaller
+    @Published var selectedSection: SidebarSection = .smartCare
+
+    // 模块 0：一键安全体检首页总览（Smart Care）
+    @Published var smartCareReport: SmartCareReport? = nil
+    @Published var isScanningSmartCare: Bool = false
+    @Published var hasScannedSmartCareOnce: Bool = false
+    @Published var showSmartCareConfirm: Bool = false
+    @Published var lastSmartCareFreedBytes: Int64? = nil
     @Published var hasFullDiskAccess: Bool = false
 
     // 模块 1：已安装应用卸载 + 预缓存 O(1) 排序汇总结果 + 后台并发汇总「本体 + 关联残留」总体积
@@ -2032,6 +2042,60 @@ final class AppViewModel: ObservableObject {
         historyRecords = CleanerService.loadHistory()
         presentCleanupOutcome(outcome, titlePrefix: "AI 旧插件与模型文件已安全移入废纸篓")
         await runAIEditorAndModelsScan()
+    }
+
+    // MARK: - 模块 0：一键安全体检控制流
+
+    func runSmartCareScan() async {
+        guard !isScanningSmartCare else { return }
+        isScanningSmartCare = true
+
+        let runningApps = NSWorkspace.shared.runningApplications
+        let runIDs = Set(runningApps.compactMap { $0.bundleIdentifier?.lowercased() })
+        let runNames = Set(runningApps.compactMap { $0.localizedName?.lowercased() })
+
+        let report = await Task.detached(priority: .userInitiated) {
+            SmartCareScanner.runScan(
+                runningBundleIDs: runIDs,
+                runningAppNames: runNames,
+                includeGlobalDevAndOrphans: true
+            )
+        }.value
+
+        smartCareReport = report
+        hasScannedSmartCareOnce = true
+        isScanningSmartCare = false
+    }
+
+    func toggleSmartCareBucket(kind: SmartCareBucketKind) {
+        guard var rep = smartCareReport,
+              let idx = rep.buckets.firstIndex(where: { $0.kind == kind }),
+              !rep.buckets[idx].items.isEmpty else { return }
+        rep.buckets[idx].isSelected.toggle()
+        smartCareReport = rep
+    }
+
+    func executeSmartCareCleanup() async {
+        guard let rep = smartCareReport else { return }
+        let chosen = rep.selectedItems
+        guard !chosen.isEmpty else { return }
+
+        isExecutingCleanup = true
+        let count = chosen.count
+        let outcome = await Task.detached(priority: .userInitiated) {
+            CleanerService.moveItemsToTrash(
+                items: chosen,
+                targetName: "一键安全体检清理 (\(count) 项纯缓存)",
+                bundleIdentifier: nil,
+                operationType: "一键安全体检清理"
+            )
+        }.value
+
+        isExecutingCleanup = false
+        lastSmartCareFreedBytes = outcome.freedBytes
+        historyRecords = CleanerService.loadHistory()
+        presentCleanupOutcome(outcome, titlePrefix: "一键安全体检清理完成")
+        await runSmartCareScan()
     }
 
     // MARK: - 通用结果横幅提示

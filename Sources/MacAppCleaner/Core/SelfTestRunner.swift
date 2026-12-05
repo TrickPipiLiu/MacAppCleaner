@@ -239,6 +239,7 @@ enum SelfTestRunner {
         appendUniversalBinaryThinningCheck(into: &entries)
         appendAIEditorAndLocalModelsCheck(into: &entries)
         appendNoviceAntiMisoperationCheck(into: &entries)
+        appendSmartCarePureSafetyIsolationCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -1579,6 +1580,82 @@ enum SelfTestRunner {
                 SafetyCheckEntry(
                     domain: .dynamicFixtures,
                     title: "开源小白防误伤加固夹具测试",
+                    targetDescription: fakeHome.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
+    }
+
+    private static func appendSmartCarePureSafetyIsolationCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let fakeHome = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-smartcare-fixture-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        do {
+            // 构造五类混合数据：纯安全关闭软件缓存 + 运行中软件缓存 + 沙盒聊天记录 + 下载目录 PDF 与 .dmg + Cursor 旧插件
+            let closedCache = fakeHome.appendingPathComponent("Library/Caches/com.closed.demo")
+            let runningCache = fakeHome.appendingPathComponent("Library/Caches/com.running.demo")
+            let wechatChatDB = fakeHome.appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Library/Application Support/WeChat")
+            let downloads = fakeHome.appendingPathComponent("Downloads")
+            let cursorExtOld = fakeHome.appendingPathComponent(".cursor/extensions/demo.ext-1.0.0")
+            let cursorExtNew = fakeHome.appendingPathComponent(".cursor/extensions/demo.ext-2.0.0")
+
+            for d in [closedCache, runningCache, wechatChatDB, downloads, cursorExtOld, cursorExtNew] {
+                try fm.createDirectory(at: d, withIntermediateDirectories: true)
+            }
+
+            try Data(repeating: 0xAA, count: 90_000).write(to: closedCache.appendingPathComponent("cache.bin"))
+            try Data(repeating: 0xBB, count: 90_000).write(to: runningCache.appendingPathComponent("live.bin"))
+            try Data(repeating: 0xCC, count: 120_000).write(to: wechatChatDB.appendingPathComponent("chat.db"))
+            try Data(repeating: 0xDD, count: 120_000).write(to: downloads.appendingPathComponent("Contract.pdf"))
+            try Data(repeating: 0xEE, count: 200_000).write(to: downloads.appendingPathComponent("Setup.dmg"))
+
+            try Data("{\"publisher\":\"demo\",\"name\":\"ext\",\"version\":\"1.0.0\"}".utf8)
+                .write(to: cursorExtOld.appendingPathComponent("package.json"))
+            try Data(repeating: 0x11, count: 80_000).write(to: cursorExtOld.appendingPathComponent("main.js"))
+            try Data("{\"publisher\":\"demo\",\"name\":\"ext\",\"version\":\"2.0.0\"}".utf8)
+                .write(to: cursorExtNew.appendingPathComponent("package.json"))
+            try Data(repeating: 0x22, count: 80_000).write(to: cursorExtNew.appendingPathComponent("main.js"))
+
+            let report = SmartCareScanner.runScan(
+                homeDir: fakeHome.resolvingSymlinksInPath().path,
+                runningBundleIDs: ["com.running.demo"],
+                runningAppNames: [],
+                includeGlobalDevAndOrphans: false
+            )
+
+            let selectedCanonicalPaths = Set(report.selectedItems.map { $0.url.resolvingSymlinksInPath().path })
+            let closedHit = selectedCanonicalPaths.contains(closedCache.resolvingSymlinksInPath().path)
+            let oldExtHit = selectedCanonicalPaths.contains(cursorExtOld.resolvingSymlinksInPath().path)
+            let runningExcluded = !selectedCanonicalPaths.contains(runningCache.resolvingSymlinksInPath().path)
+            let newExtExcluded = !selectedCanonicalPaths.contains(cursorExtNew.resolvingSymlinksInPath().path)
+            let noChatOrDownloadsInAuto = !selectedCanonicalPaths.contains { p in
+                p.contains("Application Support") || p.contains("/Downloads/")
+            }
+            let dmgSurfacedAsOptionalHintOnly = (report.optionalInstallerCount == 1) && (report.optionalInstallerBytes >= 200_000)
+
+            let ok = closedHit && oldExtHit && runningExcluded && newExtExcluded && noChatOrDownloadsInAuto && dmgSurfacedAsOptionalHintOnly
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "一键安全体检（Smart Care）纯缓存精准收纳与聊天库/安装包/运行软件 100% 隔离校验",
+                    targetDescription: "关闭软件缓存+旧版插件自动纳入 vs 聊天记录/运行中软件/.dmg 零混入",
+                    expectedOutcome: "仅收纳 100% 零风险纯缓存，安装包仅作只读提示",
+                    actualDetail: ok
+                        ? "精准收纳纯缓存与旧版插件，严格隔离聊天库、个人文档、运行中软件及下载安装包"
+                        : "一键安全体检边界隔离断言异常",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "一键安全体检夹具测试",
                     targetDescription: fakeHome.path,
                     expectedOutcome: "正常运行",
                     actualDetail: "夹具异常：\(error.localizedDescription)",

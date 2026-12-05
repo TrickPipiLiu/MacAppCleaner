@@ -6,7 +6,7 @@ struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
 
     private let primarySections: [SidebarSection] = [
-        .uninstaller, .universalThinning, .systemJunk, .spaceLens, .largeAndDuplicates, .developerCaches, .orphans
+        .smartCare, .uninstaller, .universalThinning, .systemJunk, .spaceLens, .largeAndDuplicates, .developerCaches, .orphans
     ]
 
     private let guardianSections: [SidebarSection] = [
@@ -113,6 +113,8 @@ struct MainWindowView: View {
                 // 主页面内容（每个页面的 PageHeroHeader 高度同为 84pt，与左侧栏顶部分割线完美处于同一水平线！）
                 Group {
                     switch viewModel.selectedSection {
+                    case .smartCare:
+                        SmartCareView(viewModel: viewModel)
                     case .uninstaller:
                         AppUninstallerView(viewModel: viewModel)
                     case .universalThinning:

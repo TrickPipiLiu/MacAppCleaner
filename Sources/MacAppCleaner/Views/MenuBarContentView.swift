@@ -254,13 +254,13 @@ struct MenuBarContentView: View {
             VStack(spacing: 7) {
                 HStack(spacing: 7) {
                     MenuBarQuickActionTile(
-                        icon: "wand.and.stars",
-                        title: "日常缓存扫描",
-                        subtitle: "安全释放纯缓存",
-                        tint: AppTheme.brand
+                        icon: "bolt.heart.fill",
+                        title: "一键安全体检",
+                        subtitle: "零风险释放纯缓存",
+                        tint: AppTheme.sage
                     ) {
-                        jumpToMainSection(.systemJunk) {
-                            await viewModel.runSystemJunkScan()
+                        jumpToMainSection(.smartCare) {
+                            await viewModel.runSmartCareScan()
                         }
                     }
 
