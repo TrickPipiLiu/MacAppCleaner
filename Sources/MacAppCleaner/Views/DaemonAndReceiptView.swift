@@ -52,10 +52,17 @@ struct DaemonAndReceiptView: View {
 
                 Spacer(minLength: 8)
 
+                Toggle("锁定保护在用软件正常服务", isOn: $viewModel.lockHealthyActiveServices)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .tint(AppTheme.sage)
+
                 ModernSearchField(
-                    placeholder: "搜索服务 Label 或所属应用...",
+                    placeholder: "搜索服务 Label...",
                     text: $viewModel.serviceSearchQuery,
-                    width: 220
+                    width: 180
                 )
             }
             .padding(.horizontal, 24)
@@ -86,8 +93,12 @@ struct DaemonAndReceiptView: View {
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(viewModel.filteredServiceEntries) { entry in
+                            let isProtectedHealthy = (viewModel.lockHealthyActiveServices && !entry.isOrphaned)
                             HStack(spacing: 14) {
-                                CheckToggleBox(isChecked: entry.isSelected) {
+                                CheckToggleBox(
+                                    isChecked: entry.isSelected,
+                                    isLocked: isProtectedHealthy
+                                ) {
                                     viewModel.toggleServiceEntrySelection(id: entry.id)
                                 }
 

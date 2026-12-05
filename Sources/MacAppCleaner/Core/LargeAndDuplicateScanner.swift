@@ -28,8 +28,19 @@ enum LargeAndDuplicateScanner {
     private static let skippedBundleExtensions: Set<String> = [
         "app", "photoslibrary", "musiclibrary", "tvlibrary", "imovielibrary",
         "xcodeproj", "xcworkspace", "playground", "framework", "bundle",
-        "savedstate", "band", "logicx", "fcpbundle", "sparsebundle"
+        "savedstate", "band", "logicx", "fcpbundle", "sparsebundle",
+        "pvm", "utm", "vmwarevm", "parallels", "vbox", "agilekeychain", "opvault"
     ]
+
+    /// 识别一旦误删极易造成整机虚拟机或本地数据库丢失的高敏单文件后缀
+    static func isHighRiskDatabaseOrVMFile(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        let highRiskExts: Set<String> = [
+            "vmdk", "qcow2", "vdi", "vhd", "vhdx", "hdd", "sparseimage",
+            "sqlite", "sqlite3", "db", "realm", "mdb", "accdb", "pst", "mbox"
+        ]
+        return highRiskExts.contains(ext)
+    }
 
     static func defaultScanDirectories(homeDir: String = NSHomeDirectory()) -> [URL] {
         let downloads = URL(fileURLWithPath: "\(homeDir)/Downloads").standardizedFileURL
@@ -76,7 +87,8 @@ enum LargeAndDuplicateScanner {
                     sizeBytes: displayBytes,
                     lastModified: cand.lastModified,
                     idleDays: idle,
-                    isSelected: false
+                    isSelected: false,
+                    isHighRiskDataFile: isHighRiskDatabaseOrVMFile(cand.url)
                 )
             }
             .sorted { $0.sizeBytes > $1.sizeBytes }
@@ -258,15 +270,18 @@ enum LargeAndDuplicateScanner {
                 return lhs.url.path.count < rhs.url.path.count
             }
 
+            let isHighRiskGroup = isHighRiskDatabaseOrVMFile(sortedForKeep[0].url)
             let members: [DuplicateFileMember] = sortedForKeep.enumerated().map { idx, cand in
                 let isKeepOriginal = (idx == 0)
+                // 若是本地数据库 (.sqlite/.db) 或虚拟机磁盘镜像 (.vmdk/.qcow2)，可能归属不同工程实例，严禁默认自动勾选副本！
+                let shouldAutoCheck = (!isKeepOriginal) && autoSelectExtraDuplicates && (!isHighRiskGroup)
                 return DuplicateFileMember(
                     id: cand.url.path,
                     url: cand.url,
                     fileName: cand.url.lastPathComponent,
                     lastModified: cand.lastModified,
                     isRecommendedKeep: isKeepOriginal,
-                    isSelected: isKeepOriginal ? false : autoSelectExtraDuplicates
+                    isSelected: shouldAutoCheck
                 )
             }
 

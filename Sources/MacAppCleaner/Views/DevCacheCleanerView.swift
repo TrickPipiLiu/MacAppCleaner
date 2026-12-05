@@ -774,10 +774,10 @@ private struct SimulatorsAndDockerSubView: View {
 
                                             if snap.hasSimctlCLI && !sim.isBooted && sim.isAvailable {
                                                 Button("重置净空") {
-                                                    Task { await viewModel.eraseSingleSimulator(device: sim) }
+                                                    viewModel.requestEraseSingleSimulator(sim)
                                                 }
                                                 .buttonStyle(SubtleSecondaryButtonStyle())
-                                                .help("保留模拟器壳子，仅清空内部安装的测试 App 与缓存")
+                                                .help("保留模拟器壳子，仅清空内部安装的测试 App 与缓存（将弹出二次确认）")
                                             }
 
                                             Text(ByteFormatter.string(from: sim.sizeBytes))
@@ -1014,6 +1014,20 @@ private struct SimulatorsAndDockerSubView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("正在运行中的模拟器已自动锁定排除；移入废纸篓的数据如有需要可随时放回原处。")
+        }
+        .confirmationDialog(
+            "确认重置清空模拟器「\(viewModel.pendingEraseSimulator?.name ?? "")」的所有内部数据？",
+            isPresented: $viewModel.showEraseSimulatorConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("确认重置净空（不可通过废纸篓还原）", role: .destructive) {
+                Task { await viewModel.confirmErasePendingSimulator() }
+            }
+            Button("取消", role: .cancel) {
+                viewModel.pendingEraseSimulator = nil
+            }
+        } message: {
+            Text("该操作调用 xcrun simctl erase 直接将模拟器恢复出厂设置，模拟器内安装的测试应用与本地测试数据将直接抹除且不进入废纸篓。")
         }
         .confirmationDialog(
             "确认执行 Docker 悬空镜像与构建缓存安全清理？",

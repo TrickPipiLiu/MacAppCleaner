@@ -185,7 +185,18 @@ final class AppViewModel: ObservableObject {
     @Published var serviceEntries: [SystemServiceEntry] = []
     @Published var isScanningServices: Bool = false
     @Published var hasScannedServicesOnce: Bool = false
-    @Published var serviceFilter: ServiceFilterMode = .all
+    @Published var serviceFilter: ServiceFilterMode = .orphanOnly
+    @Published var lockHealthyActiveServices: Bool = true {
+        didSet {
+            if lockHealthyActiveServices {
+                var updated = serviceEntries
+                for idx in updated.indices where !updated[idx].isOrphaned {
+                    updated[idx].isSelected = false
+                }
+                serviceEntries = updated
+            }
+        }
+    }
     @Published var serviceSearchQuery: String = ""
 
     // 模块 6：可视化安全边界自检与自定义路径探测器
@@ -207,6 +218,8 @@ final class AppViewModel: ObservableObject {
     @Published var showDevCachesConfirm: Bool = false
     @Published var showProjectArtifactsConfirm: Bool = false
     @Published var showSimulatorTrashConfirm: Bool = false
+    @Published var pendingEraseSimulator: SimulatorDeviceEntry? = nil
+    @Published var showEraseSimulatorConfirm: Bool = false
     @Published var showDockerPruneConfirm: Bool = false
     @Published var showOrphansConfirm: Bool = false
     @Published var showServicesConfirm: Bool = false
@@ -519,6 +532,23 @@ final class AppViewModel: ObservableObject {
             } else {
                 updated[idx].isSelected = selected
             }
+        }
+        currentAppLeftovers = updated
+        if let appID = selectedAppID {
+            cachedLeftoversByAppID[appID] = updated
+        }
+    }
+
+    /// 重装修复保数据模式：仅勾选应用本体 (.app) 与纯缓存/日志/窗口快照，100% 取消勾选聊天记录、账号存档与偏好设置！
+    func setReinstallKeepUserDataSelection() {
+        let safeReinstallCategories: Set<LeftoverCategory> = [
+            .appBundle, .caches, .savedState, .logsAndCrash, .httpWebKit
+        ]
+        var updated = currentAppLeftovers
+        for idx in updated.indices {
+            let item = updated[idx]
+            let isConfident = (item.confidence == .exact || item.confidence == .high)
+            updated[idx].isSelected = isConfident && safeReinstallCategories.contains(item.category)
         }
         currentAppLeftovers = updated
         if let appID = selectedAppID {
@@ -857,6 +887,18 @@ final class AppViewModel: ObservableObject {
         await runSimulatorsAndDockerScan()
     }
 
+    func requestEraseSingleSimulator(_ device: SimulatorDeviceEntry) {
+        guard !device.isBooted else { return }
+        pendingEraseSimulator = device
+        showEraseSimulatorConfirm = true
+    }
+
+    func confirmErasePendingSimulator() async {
+        guard let target = pendingEraseSimulator else { return }
+        pendingEraseSimulator = nil
+        await eraseSingleSimulator(device: target)
+    }
+
     func eraseSingleSimulator(device: SimulatorDeviceEntry) async {
         guard !device.isBooted else { return }
         isExecutingCleanup = true
@@ -1051,6 +1093,9 @@ final class AppViewModel: ObservableObject {
 
     func toggleServiceEntrySelection(id: String) {
         guard let idx = serviceEntries.firstIndex(where: { $0.id == id }) else { return }
+        if lockHealthyActiveServices && !serviceEntries[idx].isOrphaned {
+            return
+        }
         serviceEntries[idx].isSelected.toggle()
     }
 
@@ -1856,7 +1901,8 @@ final class AppViewModel: ObservableObject {
         var updated = universalCandidates
         for idx in updated.indices {
             let item = updated[idx]
-            updated[idx].isSelected = (!item.isLocked && !item.isRunning && item.reclaimableBytes >= 5_000_000)
+            // 推荐勾选自动避开正在运行及包含 Electron/CEF 自检框架的应用，引导小白先瘦身纯原生标准应用
+            updated[idx].isSelected = (!item.isLocked && !item.isRunning && !item.hasSelfCheckRuntimeHint && item.reclaimableBytes >= 5_000_000)
         }
         universalCandidates = updated
     }
@@ -1878,11 +1924,12 @@ final class AppViewModel: ObservableObject {
             await CleanerService.terminateRunningAppIfNeeded(cand.app)
         }
 
-        let backupEnabled = backupBeforeUniversalThin
+        // 面向普通用户 100% 强制开启 APFS 零拷贝原版废纸篓备份，杜绝无备份直接覆盖风险
+        backupBeforeUniversalThin = true
         let outcome = await Task.detached(priority: .userInitiated) {
             UniversalBinaryScanner.executeThinning(
                 candidates: chosen,
-                backupOriginalAppToTrash: backupEnabled
+                backupOriginalAppToTrash: true
             )
         }.value
 
@@ -1891,13 +1938,10 @@ final class AppViewModel: ObservableObject {
         diskMonitor.refreshAsync()
 
         if outcome.failedItems.isEmpty {
-            let backupNote = backupEnabled
-                ? "原版应用已通过 APFS 零拷贝备份至废纸篓（确认软件运行正常后清空废纸篓即可释放空间，也可随时在「清理审计日志」一键放回原处）。"
-                : "冗余跨芯片指令集已原地剥离，磁盘空间已立即释放。"
             statusBanner = StatusBanner(
                 isWarning: false,
                 title: "已完成 \(outcome.succeededCount) 款应用无损架构瘦身（缩减 \(ByteFormatter.string(from: outcome.freedBytes))）",
-                detail: backupNote
+                detail: "原版应用已通过 APFS 零拷贝备份至废纸篓（请先启动软件确认正常再清空废纸篓释放空间，也可随时在「清理审计日志」一键放回原处）。"
             )
         } else {
             let firstErr = outcome.failedItems.first?.reason ?? "部分应用未授权"

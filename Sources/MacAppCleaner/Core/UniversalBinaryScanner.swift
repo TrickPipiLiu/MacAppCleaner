@@ -75,6 +75,8 @@ struct UniversalThinCandidateApp: Identifiable, Hashable {
     let immunity: UniversalAppImmunityKind
     let isRunning: Bool
     let requiresAdmin: Bool
+    /// 是否包含 Electron Framework / app.asar 等常见内置自校验运行时（提示用户若瘦身后报自检异常可在审计日志一键还原）
+    let hasSelfCheckRuntimeHint: Bool
     let binaryEntries: [UniversalBinaryFileEntry]
     let skippedRawSealedCount: Int
     let totalAppBytes: Int64
@@ -267,20 +269,24 @@ enum UniversalBinaryScanner {
         let needsAdmin = SafetyGuard.requiresAdminToModify(app.bundleURL)
             || entries.contains(where: { !FileManager.default.isWritableFile(atPath: $0.fullPath) })
 
-        // 默认仅自动勾选非 App Store、未在运行且可节省 >= 10 MB 的第三方应用
-        let defaultSelect = (immunity == .eligible) && (!isRunning) && (totalReclaim >= 10_000_000)
+        let fm = FileManager.default
+        let hasSelfCheckHint = fm.fileExists(atPath: app.bundleURL.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
+            || fm.fileExists(atPath: app.bundleURL.appendingPathComponent("Contents/Resources/app.asar").path)
+            || fm.fileExists(atPath: app.bundleURL.appendingPathComponent("Contents/Frameworks/Chromium Embedded Framework.framework").path)
 
+        // 面向小白防误操作铁律：架构瘦身涉及修改 .app 二进制，默认一律不自动勾选（isSelected = false），由用户按需显式勾选并强制生成废纸篓原版备份！
         return UniversalThinCandidateApp(
             id: appStdPath,
             app: app,
             immunity: immunity,
             isRunning: isRunning,
             requiresAdmin: needsAdmin,
+            hasSelfCheckRuntimeHint: hasSelfCheckHint,
             binaryEntries: entries.sorted { $0.reclaimableBytes > $1.reclaimableBytes },
             skippedRawSealedCount: skippedSealed,
             totalAppBytes: max(app.bundleSizeBytes, totalReclaim),
             reclaimableBytes: totalReclaim,
-            isSelected: defaultSelect
+            isSelected: false
         )
     }
 

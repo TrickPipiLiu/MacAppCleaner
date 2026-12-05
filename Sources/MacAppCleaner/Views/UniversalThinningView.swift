@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// 第 4 步核心视图：通用二进制架构无损瘦身（剥离非本机芯片冗余指令集 · 自动豁免 App Store 与 CodeResources 封签资源）
+/// 第 4 步核心视图：通用二进制架构无损瘦身（剥离非本机芯片冗余指令集 · 强制开启 APFS 零拷贝废纸篓备份与原厂签名保护）
 struct UniversalThinningView: View {
     @ObservedObject var viewModel: AppViewModel
 
@@ -18,7 +18,7 @@ struct UniversalThinningView: View {
                 icon: "cpu.fill",
                 iconTone: .accent,
                 title: "应用架构无损瘦身",
-                subtitle: "本机芯片 \(hostArch.chipDisplayName) · 剥离第三方应用内无用的 \(hostArch.redundantArchDisplayName) 指令集切片（自动保护原厂签名与 App Store 应用）"
+                subtitle: "本机芯片 \(hostArch.chipDisplayName) · 剥离第三方应用内无用的 \(hostArch.redundantArchDisplayName) 指令集切片（强制生成废纸篓原版备份支持秒级还原）"
             ) {
                 HStack(spacing: 10) {
                     ModernSearchField(
@@ -56,7 +56,7 @@ struct UniversalThinningView: View {
                 MetricSummaryCard(
                     title: "当前已勾选瘦身",
                     value: ByteFormatter.string(from: selectedBytes),
-                    subtitle: selectedApps.isEmpty ? "未勾选任何应用" : "已选 \(selectedApps.count) 款第三方应用",
+                    subtitle: selectedApps.isEmpty ? "默认全不选 · 请按需勾选" : "已选 \(selectedApps.count) 款第三方应用",
                     icon: "scalemass.fill",
                     tone: selectedApps.isEmpty ? .slate : .ocean
                 )
@@ -73,7 +73,7 @@ struct UniversalThinningView: View {
             .padding(.top, 18)
             .padding(.bottom, 12)
 
-            // 筛选栏与 APFS 原版备份开关
+            // 筛选栏与强制备份安全兜底说明
             HStack(spacing: 12) {
                 SegmentedTabStrip(
                     items: UniversalThinFilterMode.allCases,
@@ -83,14 +83,13 @@ struct UniversalThinningView: View {
 
                 Spacer()
 
-                Toggle("瘦身前在废纸篓备份原版（支持一键还原）", isOn: $viewModel.backupBeforeUniversalThin)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(AppTheme.textPrimary)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .tint(AppTheme.brand)
+                StatusTagPill(
+                    text: "APFS 原版备份保护已强制开启 · 随时可一键还原",
+                    icon: "checkmark.shield.fill",
+                    tone: .emerald
+                )
 
-                Button("智能推荐勾选") {
+                Button("推荐勾选纯原生应用") {
                     viewModel.selectRecommendedUniversalApps()
                 }
                 .buttonStyle(SubtleSecondaryButtonStyle())
@@ -154,9 +153,7 @@ struct UniversalThinningView: View {
 
             // 底部统一操作栏
             StickyActionFooter(
-                safetyHint: viewModel.backupBeforeUniversalThin
-                    ? "已开启 APFS 零拷贝废纸篓原版备份：确认瘦身后运行正常再清空废纸篓即可释放空间，随时可一键放回原处"
-                    : "当前为直接原地瘦身模式：剥离后立即释放硬盘空间（不向废纸篓写入原版备份）",
+                safetyHint: "零损坏兜底：瘦身前强制将原版 .app 通过 APFS 零拷贝备份至废纸篓，确认启动正常后再清空废纸篓，异常可一键还原",
                 selectedCount: selectedApps.count,
                 selectedBytes: selectedBytes,
                 buttonTitle: "一键无损架构瘦身",
@@ -171,16 +168,14 @@ struct UniversalThinningView: View {
             isPresented: $viewModel.showUniversalThinConfirm,
             titleVisibility: .visible
         ) {
-            Button("确认剥离 \(hostArch.redundantArchDisplayName) 冗余指令（省 \(ByteFormatter.string(from: selectedBytes))）", role: .destructive) {
+            Button("备份原版并剥离 \(hostArch.redundantArchDisplayName) 切片（省 \(ByteFormatter.string(from: selectedBytes))）", role: .destructive) {
                 Task {
                     await viewModel.executeSelectedUniversalThinning()
                 }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text(viewModel.backupBeforeUniversalThin
-                 ? "本机为 \(hostArch.chipDisplayName)，剥离无用的 \(hostArch.redundantArchDisplayName) 代码切片不会影响运行性能与任何用户数据。\n\n原版应用将先通过 APFS 零拷贝备份至系统废纸篓，万一个别软件内置自校验报错，可在「清理审计日志」一键放回原版。"
-                 : "本机为 \(hostArch.chipDisplayName)，将直接原地剥离无用的 \(hostArch.redundantArchDisplayName) 代码切片并立即释放 \(ByteFormatter.string(from: selectedBytes)) 空间。")
+            Text("本机为 \(hostArch.chipDisplayName)。瘦身前会自动将原版应用通过 APFS 零拷贝备份至系统废纸篓：\n1. 请先启动瘦身后的软件确认正常，再清空废纸篓释放空间；\n2. 万一个别软件内置自校验报错，直接在「清理审计日志」点击「放回原处」即可秒级还原原版！")
         }
         .task {
             if !viewModel.hasScannedUniversalAppsOnce && !viewModel.isScanningUniversalApps {
@@ -237,6 +232,13 @@ private struct UniversalCandidateCardRow: View {
                                 tone: .slate
                             )
                         }
+                        if candidate.hasSelfCheckRuntimeHint {
+                            StatusTagPill(
+                                text: "Electron/CEF 框架 · 建议单独测试",
+                                icon: "exclamationmark.circle.fill",
+                                tone: .amber
+                            )
+                        }
                         if candidate.isRunning {
                             StatusTagPill(
                                 text: "运行中（执行时将自动优雅退出）",
@@ -258,7 +260,7 @@ private struct UniversalCandidateCardRow: View {
 
                 Text(candidate.immunity == .appStoreProtected
                      ? "来自 Mac App Store 的应用受商店收据与增量更新校验约束，已自动锁定免瘦身以确保后续商店更新顺畅。"
-                     : "瘦身变化：\(ByteFormatter.string(from: candidate.totalAppBytes)) → \(ByteFormatter.string(from: candidate.estimatedAfterBytes))（保留完整 \(hostArch.chipDisplayName) 原生性能）")
+                     : "瘦身变化：\(ByteFormatter.string(from: candidate.totalAppBytes)) → \(ByteFormatter.string(from: candidate.estimatedAfterBytes))（自动在废纸篓备份原版 .app）")
                     .font(.system(size: 11.5))
                     .foregroundStyle(AppTheme.textSecondary)
                     .lineLimit(1)

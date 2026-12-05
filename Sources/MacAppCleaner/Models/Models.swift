@@ -168,6 +168,7 @@ struct LargeFileItem: Identifiable, Hashable {
     let lastModified: Date?
     let idleDays: Int
     var isSelected: Bool
+    var isHighRiskDataFile: Bool = false
 
     var path: String { url.path }
 }
@@ -582,6 +583,20 @@ struct InstalledApp: Identifiable, Hashable {
                 return "外部安装 · 开源 / 本地签名"
             }
         }
+    }
+
+    /// 是否属于包含重要本地聊天记录、笔记归档、邮件库或数据库连接配置的高敏数据软件
+    var isSensitiveUserDataApp: Bool {
+        let bid = bundleIdentifier.lowercased()
+        let nm = name.lowercased()
+        let sensitiveKeywords = [
+            "xinwechat", "wechat", "wework", "tencent.qq", "dingtalk", "feishu", "lark",
+            "telegram", "whatsapp", "discord", "thunderbird", "foxmail",
+            "navicat", "dbeaver", "sequelace", "tableplus", "datagrip",
+            "1password", "bitwarden", "keepass", "enpass",
+            "obsidian", "logseq", "notion", "marginnote", "shinyfrog.bear"
+        ]
+        return sensitiveKeywords.contains { bid.contains($0) || nm.contains($0) }
     }
 
     /// 「应用本体 + 关联残留」合并总占用体积

@@ -238,6 +238,7 @@ enum SelfTestRunner {
         appendSpaceLensScannerAndSafetyCheck(into: &entries)
         appendUniversalBinaryThinningCheck(into: &entries)
         appendAIEditorAndLocalModelsCheck(into: &entries)
+        appendNoviceAntiMisoperationCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -1479,6 +1480,105 @@ enum SelfTestRunner {
                 SafetyCheckEntry(
                     domain: .dynamicFixtures,
                     title: "AI 编辑器与本地大模型夹具测试",
+                    targetDescription: fakeHome.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
+    }
+
+    private static func appendNoviceAntiMisoperationCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let fakeHome = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-noviceguard-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        do {
+            let downloads = fakeHome.appendingPathComponent("Downloads")
+            let utmBundle = downloads.appendingPathComponent("Ubuntu24.utm")
+            try fm.createDirectory(at: utmBundle, withIntermediateDirectories: true)
+
+            // 1. 密码库 (.kdbx / .keychain-db) 即便放在 Downloads 下也必须被硬拦截禁删！
+            let kdbxURL = downloads.appendingPathComponent("Passwords.kdbx")
+            try Data(repeating: 0x12, count: 150_000).write(to: kdbxURL)
+            let vaultBlocked = SafetyGuard.rejectionReasonForUserExplicitFile(
+                for: kdbxURL,
+                allowedScanRoots: [downloads],
+                homeDir: fakeHome.path
+            ) != nil
+
+            // 2. 虚拟机整包 (.utm / .pvm) 严禁拆包穿透；双份完全相同的本地数据库 (.sqlite) 严禁默认自动勾选任何副本！
+            try Data(repeating: 0x34, count: 200_000).write(to: utmBundle.appendingPathComponent("disk.qcow2"))
+            let db1 = downloads.appendingPathComponent("local_ledger.sqlite")
+            let db2 = downloads.appendingPathComponent("local_ledger (1).sqlite")
+            let dbPayload = Data(repeating: 0x56, count: 180_000)
+            try dbPayload.write(to: db1)
+            try dbPayload.write(to: db2)
+
+            let dupReport = LargeAndDuplicateScanner.scan(
+                roots: [downloads],
+                homeDir: fakeHome.path,
+                largeFileThresholdBytes: 120_000,
+                minimumDuplicateBytes: 100_000,
+                autoSelectExtraDuplicates: true
+            )
+            let utmNotPenetrated = !dupReport.largeFiles.contains { $0.path.contains(".utm") }
+            let sqliteFlaggedHighRisk = dupReport.largeFiles
+                .filter { $0.fileName.hasSuffix(".sqlite") }
+                .allSatisfy(\.isHighRiskDataFile)
+            let sqliteDupNeverAutoChecked = dupReport.duplicateGroups
+                .first(where: { $0.displayTitle.hasSuffix(".sqlite") })?
+                .members.allSatisfy { !$0.isSelected } ?? false
+
+            // 3. 孤儿残留防丢词库/存档：Application Support / Containers / Preferences 一律禁止默认自动勾选！
+            let orphanGuardOK = OrphanScanner.shouldAutoSelectOrphanCategory(.caches, requiresAdmin: false)
+                && OrphanScanner.shouldAutoSelectOrphanCategory(.savedState, requiresAdmin: false)
+                && !OrphanScanner.shouldAutoSelectOrphanCategory(.appSupport, requiresAdmin: false)
+                && !OrphanScanner.shouldAutoSelectOrphanCategory(.containers, requiresAdmin: false)
+                && !OrphanScanner.shouldAutoSelectOrphanCategory(.preferences, requiresAdmin: false)
+
+            // 4. 高敏聊天与数据库软件识别（微信 / Navicat）触发重装防丢数据提示
+            let dummyIcon = NSImage(size: NSSize(width: 16, height: 16))
+            let wechatApp = InstalledApp(
+                id: "/Applications/WeChat.app",
+                name: "WeChat",
+                localizedName: "微信",
+                bundleIdentifier: "com.tencent.xinWeChat",
+                version: "3.8",
+                executableName: nil,
+                bundleURL: URL(fileURLWithPath: "/Applications/WeChat.app"),
+                bundleSizeBytes: 100,
+                lastModified: nil,
+                teamIdentifier: nil,
+                signingAuthority: nil,
+                isAppleProtected: false,
+                isInTrash: false,
+                icon: dummyIcon
+            )
+            let sensitiveDetectedOK = wechatApp.isSensitiveUserDataApp
+
+            let ok = vaultBlocked && utmNotPenetrated && sqliteFlaggedHighRisk
+                && sqliteDupNeverAutoChecked && orphanGuardOK && sensitiveDetectedOK
+
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "开源小白防误伤加固：密码库禁删、虚拟机防拆包、数据库禁自动去重与孤儿存档防误勾校验",
+                    targetDescription: ".kdbx 拦截 + .utm 防穿透 + .sqlite 禁自动去重 + 孤儿数据目录禁自动勾选",
+                    expectedOutcome: "全方位阻断小白盲点导致的丢库、丢词库与丢聊天记录",
+                    actualDetail: ok
+                        ? "密码保险箱硬拦截、虚拟机整包隔离、数据库去重零误勾、孤儿数据禁自动勾选与聊天软件提醒全部通过"
+                        : "小白防误操作安全加固断言存在未通过项",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "开源小白防误伤加固夹具测试",
                     targetDescription: fakeHome.path,
                     expectedOutcome: "正常运行",
                     actualDetail: "夹具异常：\(error.localizedDescription)",

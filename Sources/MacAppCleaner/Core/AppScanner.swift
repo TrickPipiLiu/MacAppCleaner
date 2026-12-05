@@ -182,7 +182,7 @@ enum AppScanner {
         )
     }
 
-    /// 极速汇总全盘所有现存应用的指纹（优先直接解析 Info.plist，仅在缺失 BundleID 时回退调用签名框架，提速 20x）
+    /// 极速汇总全盘所有现存应用、输入法、偏好面板、音频插件、Homebrew 软件及运行中进程的指纹（防孤儿扫描误伤无 .app 界面的在用插件/输入法！）
     static func collectInstalledSystemFootprint() -> InstalledSystemFootprint {
         var bundleIDs = Set<String>()
         var appNames = Set<String>()
@@ -190,22 +190,58 @@ enum AppScanner {
 
         var candidateURLs: [URL] = []
         var seen = Set<String>()
+        let home = NSHomeDirectory()
 
         let baseDirs = [
             URL(fileURLWithPath: "/Applications"),
-            URL(fileURLWithPath: "\(NSHomeDirectory())/Applications"),
+            URL(fileURLWithPath: "\(home)/Applications"),
             URL(fileURLWithPath: "/System/Applications"),
-            URL(fileURLWithPath: "/Library/Application Support")
+            URL(fileURLWithPath: "/Library/Application Support"),
+            URL(fileURLWithPath: "/Library/Input Methods"),
+            URL(fileURLWithPath: "\(home)/Library/Input Methods"),
+            URL(fileURLWithPath: "/Library/PreferencePanes"),
+            URL(fileURLWithPath: "\(home)/Library/PreferencePanes"),
+            URL(fileURLWithPath: "/Library/QuickLook"),
+            URL(fileURLWithPath: "\(home)/Library/QuickLook"),
+            URL(fileURLWithPath: "/Library/Screen Savers"),
+            URL(fileURLWithPath: "\(home)/Library/Screen Savers"),
+            URL(fileURLWithPath: "/Library/Internet Plug-Ins"),
+            URL(fileURLWithPath: "/Library/Audio/Plug-Ins/Components"),
+            URL(fileURLWithPath: "/Library/Audio/Plug-Ins/VST3"),
+            URL(fileURLWithPath: "\(home)/Library/Audio/Plug-Ins/Components"),
+            URL(fileURLWithPath: "\(home)/Library/Audio/Plug-Ins/VST3")
         ]
         for dir in baseDirs {
-            collectAppBundles(in: dir, currentDepth: 0, maxDepth: 2, into: &candidateURLs, seen: &seen)
+            collectPluginAndAppBundles(in: dir, currentDepth: 0, maxDepth: 2, into: &candidateURLs, seen: &seen)
         }
 
-        let trashPrefix = "\(NSHomeDirectory())/.Trash/"
+        let trashPrefix = "\(home)/.Trash/"
         for url in spotlightIndexedAppBundles() {
             let stdPath = url.standardizedFileURL.path
             if !stdPath.hasPrefix(trashPrefix), seen.insert(stdPath).inserted {
                 candidateURLs.append(url)
+            }
+        }
+
+        // 纳入当前所有正在运行的后台/菜单栏/守护进程 Bundle ID 与名称（即使应用放在外置盘或下载目录也不误判为孤儿！）
+        for running in NSWorkspace.shared.runningApplications {
+            if let bid = running.bundleIdentifier?.lowercased(), !bid.isEmpty {
+                bundleIDs.insert(bid)
+            }
+            if let locName = running.localizedName, !locName.isEmpty {
+                appNames.insert(normalizeToken(locName))
+            }
+        }
+
+        // 纳入 Homebrew 已安装的 Cellar 与 Caskroom 包名（防止误删无 .app 的命令行数据库或同步工具配置）
+        for brewDir in ["/opt/homebrew/Cellar", "/opt/homebrew/Caskroom", "/usr/local/Cellar", "/usr/local/Caskroom"] {
+            if let children = try? FileManager.default.contentsOfDirectory(atPath: brewDir) {
+                for pkg in children where !pkg.hasPrefix(".") {
+                    let norm = normalizeToken(pkg)
+                    if norm.count >= 3 {
+                        appNames.insert(norm)
+                    }
+                }
             }
         }
 
@@ -228,7 +264,7 @@ enum AppScanner {
             let folderName = url.deletingPathExtension().lastPathComponent
             appNames.insert(normalizeToken(folderName))
 
-            if !foundBundleID {
+            if !foundBundleID && url.pathExtension.lowercased() == "app" {
                 let sign = CodeSignInspector.inspect(bundleURL: url)
                 if let tid = sign.teamIdentifier, !tid.isEmpty {
                     teamIDs.insert(tid.lowercased())
@@ -262,6 +298,24 @@ enum AppScanner {
         into results: inout [URL],
         seen: inout Set<String>
     ) {
+        collectPluginAndAppBundles(
+            in: directory,
+            currentDepth: currentDepth,
+            maxDepth: maxDepth,
+            allowedExtensions: ["app"],
+            into: &results,
+            seen: &seen
+        )
+    }
+
+    private static func collectPluginAndAppBundles(
+        in directory: URL,
+        currentDepth: Int,
+        maxDepth: Int,
+        allowedExtensions: Set<String> = ["app", "prefpane", "component", "vst", "vst3", "qlgenerator", "saver", "plugin"],
+        into results: inout [URL],
+        seen: inout Set<String>
+    ) {
         guard currentDepth <= maxDepth else { return }
         let fm = FileManager.default
         guard let children = try? fm.contentsOfDirectory(
@@ -277,7 +331,7 @@ enum AppScanner {
             if values?.isSymbolicLink == true {
                 continue
             }
-            if child.pathExtension.lowercased() == "app" {
+            if allowedExtensions.contains(child.pathExtension.lowercased()) {
                 let std = child.standardizedFileURL.path
                 if seen.insert(std).inserted {
                     results.append(child)
@@ -285,7 +339,14 @@ enum AppScanner {
                 continue
             }
             if values?.isDirectory == true, currentDepth < maxDepth {
-                collectAppBundles(in: child, currentDepth: currentDepth + 1, maxDepth: maxDepth, into: &results, seen: &seen)
+                collectPluginAndAppBundles(
+                    in: child,
+                    currentDepth: currentDepth + 1,
+                    maxDepth: maxDepth,
+                    allowedExtensions: allowedExtensions,
+                    into: &results,
+                    seen: &seen
+                )
             }
         }
     }

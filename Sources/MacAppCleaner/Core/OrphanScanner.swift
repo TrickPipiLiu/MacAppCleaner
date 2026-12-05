@@ -91,61 +91,36 @@ enum OrphanScanner {
                 }
 
                 let groupKey = normalizeGroupKey(from: extractedID)
-                // 对已卸载应用的沙盒容器与窗口保存状态赋予高置信度；单独偏好或缓存标记为可核对或高关联
-                let confidence: MatchConfidence = {
-                    switch category {
-                    case .savedState, .containers:
-                        return .high
-                    case .launchAgents, .launchDaemons, .privilegedHelpers:
-                        return .heuristic
-                    default:
-                        return .heuristic
-                    }
-                }()
+                let needsAdmin = SafetyGuard.requiresAdminToModify(itemURL)
+                let autoSelect = shouldAutoSelectOrphanCategory(category, requiresAdmin: needsAdmin)
+                let confidence: MatchConfidence = autoSelect ? .high : .heuristic
 
                 let size = SafetyGuard.calculateSizeBytes(at: itemURL)
-                // 过滤掉 0 字节空壳或极小无意义系统占位
                 if size == 0 && category == .preferences {
                     continue
                 }
+
+                let reasonText: String = autoSelect
+                    ? "未检测到关联已装软件的无主运行缓存 (\(extractedID))"
+                    : "疑似已卸载软件遗留配置或数据目录 (\(extractedID)) · 可能含历史存档/词库，默认不勾选请人工核实"
 
                 let item = LeftoverItem(
                     id: itemURL.standardizedFileURL.path,
                     url: itemURL,
                     category: category,
                     confidence: confidence,
-                    matchReason: "未在本机检测到关联的已安装应用 (\(extractedID))",
+                    matchReason: reasonText,
                     sizeBytes: size,
-                    requiresAdmin: SafetyGuard.requiresAdminToModify(itemURL),
-                    isSelected: confidence == .exact || confidence == .high
+                    requiresAdmin: needsAdmin,
+                    isSelected: autoSelect
                 )
                 groupedItems[groupKey, default: []].append(item)
             }
         }
 
         var groups: [OrphanGroup] = []
-        for (key, var items) in groupedItems {
-            // 若同一个旧软件同时在 2 个及以上目录留下逆向域名痕迹（如既有 Preferences 又有 Caches/Application Support），提升置信度为高置信关联
+        for (key, items) in groupedItems {
             let hasBroken = brokenLaunchGroupKeys.contains(key)
-            if items.count >= 2 && !hasBroken {
-                items = items.map { existing in
-                    var updated = existing
-                    if updated.confidence == .heuristic && !existing.requiresAdmin {
-                        updated = LeftoverItem(
-                            id: existing.id,
-                            url: existing.url,
-                            category: existing.category,
-                            confidence: .high,
-                            matchReason: "多处目录同时遗留同一已卸载应用标识 (\(key))",
-                            sizeBytes: existing.sizeBytes,
-                            requiresAdmin: existing.requiresAdmin,
-                            isSelected: true
-                        )
-                    }
-                    return updated
-                }
-            }
-
             let sortedItems = items.sorted { $0.sizeBytes > $1.sizeBytes }
             let friendlyTitle = inferReadableName(fromGroupKey: key)
             groups.append(
@@ -235,6 +210,17 @@ enum OrphanScanner {
             return "\(parts[0]).\(parts[1]).\(parts[2])"
         }
         return rawID.lowercased()
+    }
+
+    static func shouldAutoSelectOrphanCategory(_ category: LeftoverCategory, requiresAdmin: Bool) -> Bool {
+        guard !requiresAdmin else { return false }
+        switch category {
+        case .caches, .savedState, .httpWebKit, .logsAndCrash:
+            return true
+        default:
+            // Application Support / Containers / Preferences 可能存有便携版软件存档、词库或本地配置，一律默认不勾选
+            return false
+        }
     }
 
     private static func inferReadableName(fromGroupKey key: String) -> String {

@@ -237,39 +237,64 @@ struct AppUninstallerView: View {
                                 .frame(height: 1)
                         }
 
-                        // 快捷勾选范围栏
-                        HStack(spacing: 8) {
-                            Text("勾选策略")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.textTertiary)
+                        // 快捷勾选范围栏 + 重装保数据防丢聊天记录模式
+                        let hasUserDataSelected = viewModel.currentAppLeftovers.contains {
+                            $0.isSelected && ($0.category == .appSupport || $0.category == .containers || $0.category == .groupContainers || $0.category == .preferences)
+                        }
+                        let userDataBytes = viewModel.currentAppLeftovers
+                            .filter { $0.isSelected && ($0.category == .appSupport || $0.category == .containers || $0.category == .groupContainers) }
+                            .reduce(Int64(0)) { $0 + $1.sizeBytes }
 
-                            Button("推荐（精确 + 高置信）") {
-                                viewModel.setAllLeftoversSelection(true, onlyExactAndHigh: true)
+                        VStack(spacing: 0) {
+                            HStack(spacing: 8) {
+                                Text("勾选策略")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(AppTheme.textTertiary)
+
+                                Button("彻底卸载（推荐）") {
+                                    viewModel.setAllLeftoversSelection(true, onlyExactAndHigh: true)
+                                }
+                                .buttonStyle(SubtleSecondaryButtonStyle())
+
+                                Button("重装修复保数据（保留聊天/配置）") {
+                                    viewModel.setReinstallKeepUserDataSelection()
+                                }
+                                .buttonStyle(SubtleSecondaryButtonStyle())
+                                .help("仅勾选应用本体与纯缓存，100% 保留本地聊天记录、笔记归档、数据库连接与个人设置")
+
+                                Button("全部取消") {
+                                    viewModel.setAllLeftoversSelection(false)
+                                }
+                                .buttonStyle(SubtleSecondaryButtonStyle())
+
+                                Spacer()
+
+                                if hasAdminItemsSelected {
+                                    StatusTagPill(
+                                        text: "含系统级目录 · 清理时请求一次授权",
+                                        icon: "lock.shield.fill",
+                                        tone: .amber
+                                    )
+                                }
                             }
-                            .buttonStyle(SubtleSecondaryButtonStyle())
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 10)
 
-                            Button("全选所有项") {
-                                viewModel.setAllLeftoversSelection(true, onlyExactAndHigh: false)
-                            }
-                            .buttonStyle(SubtleSecondaryButtonStyle())
-
-                            Button("全部取消") {
-                                viewModel.setAllLeftoversSelection(false)
-                            }
-                            .buttonStyle(SubtleSecondaryButtonStyle())
-
-                            Spacer()
-
-                            if hasAdminItemsSelected {
-                                StatusTagPill(
-                                    text: "含系统级目录 · 清理时请求一次授权",
-                                    icon: "lock.shield.fill",
-                                    tone: .amber
-                                )
+                            if hasUserDataSelected && (app.isSensitiveUserDataApp || userDataBytes >= 200_000_000) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(AppTheme.ochre)
+                                    Text("防丢数据提醒：当前勾选包含本地账号数据或聊天记录目录（\(ByteFormatter.string(from: userDataBytes))）。若您只是想「覆盖重装修复软件」，请点上方「重装修复保数据」！")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(AppTheme.ochre)
+                                        .lineLimit(2)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 22)
+                                .padding(.bottom, 9)
                             }
                         }
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 10)
                         .background(AppTheme.canvasBackground)
                         .overlay(alignment: .bottom) {
                             Rectangle()
@@ -358,7 +383,11 @@ struct AppUninstallerView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("若目标应用正在运行将自动先优雅退出；所有文件均进入废纸篓，随时可以还原。")
+            if let app = viewModel.selectedApp, app.isSensitiveUserDataApp {
+                Text("注意：「\(app.displayName)」可能包含本地聊天记录、笔记归档或数据库连接配置！\n\n• 若准备彻底弃用该软件：点击移入废纸篓（清空废纸篓前仍可在「清理审计日志」一键放回原处）；\n• 若仅想重新安装修复软件：请点取消并改选「重装修复保数据」。")
+            } else {
+                Text("若目标应用正在运行将自动先优雅退出；所有文件均进入系统废纸篓，误删可在「清理审计日志」一键放回原处。")
+            }
         }
     }
 

@@ -668,7 +668,15 @@ enum SafetyGuard {
             return "禁止直接删除版本控制库 (.git) 或构建依赖内部碎片文件"
         }
 
-        // 3. 严格限制仅允许普通独立文件（禁止文件夹、禁止符号链接、禁止 .app / .photoslibrary 等 macOS 包目录）
+        // 3. 拦截本地密码保险箱与钥匙串数据库后缀（防止小白在大文件/重复文件或透视模块误删密码库！）
+        let protectedVaultExtensions: Set<String> = [
+            "keychain", "keychain-db", "kdbx", "kdb", "opvault", "agilekeychain", "1pif", "1pux"
+        ]
+        if protectedVaultExtensions.contains(url.pathExtension.lowercased()) {
+            return "密码保险箱与钥匙串文件受硬性保护，禁止作为普通文件清理"
+        }
+
+        // 4. 严格限制仅允许普通独立文件（禁止文件夹、禁止符号链接、禁止 .app / .photoslibrary 等 macOS 包目录）
         guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]) else {
             return "无法读取文件元数据属性"
         }

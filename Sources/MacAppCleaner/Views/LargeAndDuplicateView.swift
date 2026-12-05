@@ -279,7 +279,9 @@ private struct LargeFilesSubView: View {
 
                                         StatusTagPill(text: item.category.rawValue, tone: .slate)
 
-                                        if item.idleDays >= 30 {
+                                        if item.isHighRiskDataFile {
+                                            StatusTagPill(text: "虚拟机/数据库 · 谨慎核对", icon: "exclamationmark.triangle.fill", tone: .crimson)
+                                        } else if item.idleDays >= 30 {
                                             StatusTagPill(text: "闲置 \(item.idleDays) 天", icon: "clock.fill", tone: .amber)
                                         }
                                     }
