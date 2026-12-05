@@ -187,23 +187,12 @@ enum CleanerService {
         }
 
         let fullCommand = shellLines.joined(separator: " && ")
-        let appleScriptSource = "do shell script \(appleScriptStringLiteral(fullCommand)) with administrator privileges"
-
-        var errorDict: NSDictionary?
-        let script = NSAppleScript(source: appleScriptSource)
-        _ = script?.executeAndReturnError(&errorDict)
+        let adminRes = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: fullCommand)
 
         let fm = FileManager.default
         var succeeded: [CleanupRecord.TrashedEntry] = []
         var failed: [(String, String)] = []
-
-        let authErrorMsg: String = {
-            if let err = errorDict,
-               let msg = err[NSAppleScript.errorMessage] as? String {
-                return msg
-            }
-            return "管理员授权已取消或操作受限"
-        }()
+        let authErrorMsg = adminRes.errorMessage ?? "管理员授权已取消或操作受限"
 
         for plan in plannedMoves {
             if fm.fileExists(atPath: plan.destPath) || !fm.fileExists(atPath: plan.item.url.path) {
@@ -225,13 +214,6 @@ enum CleanerService {
 
     private static func shellEscape(_ raw: String) -> String {
         "'" + raw.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    private static func appleScriptStringLiteral(_ raw: String) -> String {
-        let escaped = raw
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        return "\"\(escaped)\""
     }
 
     // MARK: - 历史审计记录读写与「一键放回原处」安全还原引擎
@@ -386,10 +368,8 @@ enum CleanerService {
             }
 
             let cmd = shellLines.joined(separator: " && ")
-            let scriptSrc = "do shell script \(appleScriptStringLiteral(cmd)) with administrator privileges"
-            var errDict: NSDictionary?
-            _ = NSAppleScript(source: scriptSrc)?.executeAndReturnError(&errDict)
-            let errMsg = (errDict?[NSAppleScript.errorMessage] as? String) ?? "管理员授权已取消或无写入权限"
+            let adminRes = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: cmd)
+            let errMsg = adminRes.errorMessage ?? "管理员授权已取消或无写入权限"
 
             for entry in privilegedRestoreQueue {
                 let dstStd = URL(fileURLWithPath: entry.originalPath).standardizedFileURL.path

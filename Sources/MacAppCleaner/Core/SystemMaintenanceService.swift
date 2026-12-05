@@ -75,7 +75,7 @@ enum SystemMaintenanceActionKind: String, CaseIterable, Identifiable {
     var noviceSafetyPromise: String {
         switch self {
         case .flushDNSCache:
-            return "安全说明：免密码刷新当前网络域名缓存，不断开当前连接，100% 保留已存 Wi-Fi 密码与网络设置。"
+            return "安全说明：刷新本机 DNS 解析缓存（会请求 1 次管理员密码以重载系统 mDNSResponder 服务），不断开当前网络，100% 保留已存 Wi-Fi 密码与设置。"
         case .rebuildLaunchServices:
             return "安全说明：耗时约 3～6 秒，不删任何文件；重建后首次打开第三方软件可能出现一次常规首次打开确认。"
         case .resetQuickLookCache:
@@ -253,20 +253,15 @@ enum SystemMaintenanceService {
             // 所有 stamp 均已通过 17 位纯数字与连字符严格白名单校验
             let cmds = needsPrivilegeStamps.map { "/usr/bin/tmutil deletelocalsnapshots '\($0)'" }
             let joined = cmds.joined(separator: " && ")
-            let scriptSource = "do shell script \"\(joined)\" with administrator privileges"
-            var errDict: NSDictionary?
-            _ = NSAppleScript(source: scriptSource)?.executeAndReturnError(&errDict)
-            if errDict == nil {
+            let adminRes = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: joined)
+            if adminRes.succeeded {
                 succeededCount += needsPrivilegeStamps.count
-            } else {
-                let errMsg = (errDict?[NSAppleScript.errorMessage] as? String) ?? "管理员授权已取消"
-                if succeededCount == 0 {
-                    return SystemMaintenanceOutcome(
-                        succeeded: false,
-                        summary: "未能释放本地快照：\(errMsg)",
-                        executedAt: Date()
-                    )
-                }
+            } else if succeededCount == 0 {
+                return SystemMaintenanceOutcome(
+                    succeeded: false,
+                    summary: "未能释放本地快照：\(adminRes.errorMessage ?? "管理员授权已取消")",
+                    executedAt: Date()
+                )
             }
         }
 
@@ -312,12 +307,9 @@ enum SystemMaintenanceService {
         }
 
         let cmd = "/usr/bin/tmutil thinlocalsnapshots / \(clampedBytes) 4"
-        let scriptSource = "do shell script \"\(cmd)\" with administrator privileges"
-        var errDict: NSDictionary?
-        _ = NSAppleScript(source: scriptSource)?.executeAndReturnError(&errDict)
-        if let err = errDict {
-            let msg = (err[NSAppleScript.errorMessage] as? String) ?? "已取消授权"
-            return SystemMaintenanceOutcome(succeeded: false, summary: "未执行快照瘦身：\(msg)", executedAt: Date())
+        let adminRes = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: cmd)
+        if !adminRes.succeeded {
+            return SystemMaintenanceOutcome(succeeded: false, summary: "未执行快照瘦身：\(adminRes.errorMessage ?? "已取消授权")", executedAt: Date())
         }
         return SystemMaintenanceOutcome(
             succeeded: true,
@@ -335,18 +327,26 @@ enum SystemMaintenanceService {
                 return SystemMaintenanceOutcome(succeeded: false, summary: "未找到 dscacheutil 系统组件。", executedAt: Date())
             }
             let res = runProcess(executable: dscacheutilBinaryPath, arguments: ["-flushcache"])
-            // 同时尝试在无需密码情况下温和通知当前用户域 mDNS（忽略权限错误，绝不骚扰索要密码）
-            _ = runProcess(executable: "/usr/bin/killall", arguments: ["-HUP", "mDNSResponder"])
+            let adminRes = AdminScriptRunner.executeWithAdminPrivileges(
+                shellCommand: "/usr/bin/dscacheutil -flushcache && /usr/bin/killall -HUP mDNSResponder"
+            )
+            if adminRes.succeeded {
+                return SystemMaintenanceOutcome(
+                    succeeded: true,
+                    summary: "已成功清空本机 DNS 缓存并重载系统 mDNSResponder 服务，网页与开发域名将立即获取最新 IP。",
+                    executedAt: Date()
+                )
+            }
             if res.exitCode == 0 {
                 return SystemMaintenanceOutcome(
                     succeeded: true,
-                    summary: "已成功清空本机 DNS 域名解析缓存，网页与开发域名将重新获取最新 IP。",
+                    summary: "已完成用户级 DNS 缓存刷新（未授权管理员密码，已跳过系统级 mDNSResponder 重载；如需彻底生效请重新点击并输入密码）。",
                     executedAt: Date()
                 )
             }
             return SystemMaintenanceOutcome(
                 succeeded: false,
-                summary: "DNS 缓存刷新返回提示：\(res.stderr.isEmpty ? "请稍后重试" : res.stderr)",
+                summary: "DNS 缓存刷新失败：\(adminRes.errorMessage ?? (res.stderr.isEmpty ? "请稍后重试" : res.stderr))",
                 executedAt: Date()
             )
 
@@ -356,8 +356,16 @@ enum SystemMaintenanceService {
             }
             let res = runProcess(
                 executable: lsregisterBinaryPath,
-                arguments: ["-kill", "-r", "-domain", "local", "-domain", "user"]
+                arguments: ["-kill", "-r", "-domain", "local", "-domain", "user"],
+                timeoutSeconds: 30.0
             )
+            if res.timedOut {
+                return SystemMaintenanceOutcome(
+                    succeeded: false,
+                    summary: "重建打开方式索引超时（已安全中止），请稍后重试。",
+                    executedAt: Date()
+                )
+            }
             if res.exitCode == 0 {
                 return SystemMaintenanceOutcome(
                     succeeded: true,
@@ -455,10 +463,12 @@ enum SystemMaintenanceService {
             && fm.isExecutableFile(atPath: lsregisterBinaryPath)
     }
 
-    private static func runProcess(
+    /// 并发排空 stdout/stderr 管道 + 超时看门狗（彻底杜绝 64KB 管道缓冲区死锁与子进程永久挂起）
+    static func runProcess(
         executable: String,
-        arguments: [String]
-    ) -> (exitCode: Int32, stdout: String, stderr: String) {
+        arguments: [String],
+        timeoutSeconds: Double = 20.0
+    ) -> (exitCode: Int32, stdout: String, stderr: String, timedOut: Bool) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = arguments
@@ -468,18 +478,47 @@ enum SystemMaintenanceService {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
+        let doneSemaphore = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in
+            doneSemaphore.signal()
+        }
+
         do {
             try proc.run()
         } catch {
-            return (-1, "", error.localizedDescription)
+            return (-1, "", error.localizedDescription, false)
         }
 
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
+        var outData = Data()
+        var errData = Data()
+        let readGroup = DispatchGroup()
 
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        let waitResult = doneSemaphore.wait(timeout: .now() + max(0.5, timeoutSeconds))
+        var timedOut = false
+        if waitResult == .timedOut {
+            timedOut = true
+            proc.terminate()
+            if doneSemaphore.wait(timeout: .now() + 0.5) == .timedOut {
+                kill(proc.processIdentifier, SIGKILL)
+                _ = doneSemaphore.wait(timeout: .now() + 0.5)
+            }
+        }
+
+        _ = readGroup.wait(timeout: .now() + 2.0)
         let outText = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return (proc.terminationStatus, outText, errText)
+        return (timedOut ? -1 : proc.terminationStatus, outText, errText, timedOut)
     }
 }

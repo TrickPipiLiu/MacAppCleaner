@@ -769,6 +769,9 @@ enum SafetyGuard {
         }
 
         if let guardReason = rejectionReason(for: url, homeDir: homeDir) {
+            if guardReason.contains("超出允许清理的安全目录白名单作用域") {
+                return "仅支持直接拖入「应用程序」、下载或桌面目录中的第三方 .app；若应用位于其他自定义文件夹，请先移入「应用程序」或直接拖进废纸篓由废纸篓监听自动清理残留。"
+            }
             return guardReason
         }
         return nil

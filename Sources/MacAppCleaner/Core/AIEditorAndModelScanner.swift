@@ -114,10 +114,11 @@ enum AIEditorAndModelScanner {
         )
     ]
 
-    /// 执行全量 AI 编辑器冗余旧插件、VSIX 缓存与本地大模型扫描（支持传入自定义 homeDir 供沙盒回归单测验证）
+    /// 执行全量 AI 编辑器冗余旧插件、VSIX 缓存与本地大模型扫描（支持传入自定义 homeDir 与忽略白名单供沙盒回归单测验证）
     static func scanAll(
         homeDir: String = NSHomeDirectory(),
-        runningBundleIDs: Set<String> = []
+        runningBundleIDs: Set<String> = [],
+        ignoreManager: UserIgnoreListManager = .shared
     ) -> AIEditorAndModelSnapshot {
         var editorItems: [AIEditorRedundantItem] = []
         var protectedActiveExtensions = 0
@@ -141,6 +142,7 @@ enum AIEditorAndModelScanner {
             editorItems.append(contentsOf: cacheItems)
         }
 
+        editorItems = editorItems.filter { !ignoreManager.isIgnored(url: $0.url) }
         editorItems.sort { lhs, rhs in
             if lhs.kind != rhs.kind {
                 return lhs.kind == .obsoleteExtensionVersion
@@ -153,7 +155,15 @@ enum AIEditorAndModelScanner {
         let hfEntries = scanHuggingFaceHub(homeDir: homeDir)
         let lmsEntries = scanLMStudioModels(homeDir: homeDir)
 
-        var allModels = ollamaScan.entries + hfEntries + lmsEntries
+        var allModels = (ollamaScan.entries + hfEntries + lmsEntries).filter { entry in
+            if ignoreManager.isIgnored(url: entry.primaryURL) {
+                return false
+            }
+            if let manifestURL = entry.ollamaManifestURL, ignoreManager.isIgnored(url: manifestURL) {
+                return false
+            }
+            return true
+        }
         allModels.sort { lhs, rhs in
             if lhs.isOrphanPartialBlob != rhs.isOrphanPartialBlob {
                 return lhs.isOrphanPartialBlob

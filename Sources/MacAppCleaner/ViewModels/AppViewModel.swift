@@ -316,6 +316,15 @@ final class AppViewModel: ObservableObject {
                 LoginItemManager.shared.refreshStatus()
             }
         }
+
+        // 若应用由「拖拽 .app 到程序坞图标」冷启动，在主视图初始化完成后立即派发暂存的拖放目标
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let pending = PendingDropURLQueue.shared.drain()
+            if !pending.isEmpty {
+                self.handleDroppedURLs(pending)
+            }
+        }
     }
 
     func refreshPermissionState() {

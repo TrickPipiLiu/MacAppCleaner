@@ -50,7 +50,7 @@ xattr -cr /Applications/MacAppCleaner.app && open /Applications/MacAppCleaner.ap
 - **4-in-1 Developer & AI Model Cleaner**: Covers JetBrains legacy versions (locking the highest installed version), `SwiftPM`/`CocoaPods`/`Homebrew`/`npm`/`NuGet` caches, 30-day stale project build artifacts (`node_modules`, `.NET bin/obj`, `Swift .build`), `CoreSimulator` & volume-safe Docker pruning, plus `Cursor`/`VS Code`/`Windsurf`/`Trae` old extension deduplication and `Ollama` (reference-counted shared blob protection) / `HuggingFace` / `LM Studio` model inspection.
 - **macOS First-Aid Toolbox & Time Machine Local Snapshot Thinner**: Inspects and reclaims `com.apple.TimeMachine.*.local` APFS snapshots (`tmutil`) without touching external backups, alongside 6 zero-file-deletion repair tools (Flush DNS, Rebuild LaunchServices Open-With menu, Reset QuickLook thumbnails, Clear user font cache, Gentle restart Finder/Dock, Scrub clipboard).
 - **Menu Bar Disk + Memory Pressure Dashboard**: Real-time APFS free space (with 6-hour deduplicated low-space alerts), Mach VM segmented memory pressure bar, and multi-process aggregated Top 3 memory hogs with **Gentle Quit** (standard AppleEvent quit prompting to save unsaved documents; core session apps excluded).
-- **Persistent Ignore Allowlist, One-Click Put Back & 78 Safety Checks**: Permanently exclude chosen apps, caches, or orphan groups; restore single entries or full batches from Cleanup History; verify all **78 bidirectional safety checks** anytime in-app or via CLI.
+- **Persistent Ignore Allowlist, One-Click Put Back & 79 Safety Checks**: Permanently exclude chosen apps, caches, or orphan groups; restore single entries or full batches from Cleanup History; verify all **79 bidirectional safety checks** anytime in-app or via CLI.
 
 ## Keyboard Shortcuts
 
@@ -71,7 +71,7 @@ xattr -cr /Applications/MacAppCleaner.app && open /Applications/MacAppCleaner.ap
 
 ## Command-Line Self-Test
 
-Run all 78 safety boundary and fixture regression checks headlessly:
+Run all 79 safety boundary and fixture regression checks headlessly:
 
 ```bash
 ./dist/MacAppCleaner.app/Contents/MacOS/MacAppCleaner --self-test
@@ -82,7 +82,7 @@ Run all 78 safety boundary and fixture regression checks headlessly:
 Requires **macOS 14.0+** with Xcode or Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
-# 1. Build Universal (arm64 + x86_64) Release .app and run all 78 safety checks
+# 1. Build Universal (arm64 + x86_64) Release .app and run all 79 safety checks
 ./scripts/build_app.sh
 
 # 2. Package custom-icon DMG, clean --norsrc ZIP, and .sha256 checksums
@@ -107,14 +107,14 @@ MacAppCleaner/
 │   └── Info.plist                 # App metadata, version, and Dock .app drop declaration
 ├── Sources/MacAppCleaner/
 │   ├── MacAppCleanerApp.swift     # App lifecycle, 84pt window chrome engine, menu bar & shortcuts
-│   ├── Core/                      # SafetyGuard, POSIX fts engine, scanners & 78-check audit suite
+│   ├── Core/                      # SafetyGuard, POSIX fts engine, scanners & 79-check audit suite
 │   ├── Models/                    # Data models and multi-dimensional sort rules
 │   ├── ViewModels/                # Global state orchestration and concurrent scan scheduling
 │   └── Views/                     # Nordic Slate & Royal Indigo design system & 13 feature views
 ├── scripts/
 │   ├── generate_icon.swift        # CoreGraphics / ImageIO AppIcon.icns generator
 │   ├── generate_dmg_assets.swift  # Retina DMG background & novice PDF guide generator
-│   ├── build_app.sh               # Universal Release build + 78 safety checks + signed .app
+│   ├── build_app.sh               # Universal Release build + 79 safety checks + signed .app
 │   └── build_dmg.sh               # Unified DMG + clean ZIP + SHA-256 builder (local & CI)
 └── .github/workflows/ci.yml       # Universal build, tag-version gate, and Release publisher
 ```
@@ -133,7 +133,7 @@ No. There is zero networking, telemetry, or auto-update code.
 ## Contributing
 
 1. Fork and create a feature branch (`git checkout -b feature/your-feature`).
-2. Ensure `./scripts/build_app.sh` passes all 78 safety boundary checks.
+2. Ensure `./scripts/build_app.sh` passes all 79 safety boundary checks.
 3. Add regression coverage in `SelfTestRunner` when modifying scanning or cleanup rules.
 
 ## License

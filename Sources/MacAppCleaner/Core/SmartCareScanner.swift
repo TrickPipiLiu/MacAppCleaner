@@ -131,7 +131,8 @@ enum SmartCareScanner {
         DispatchQueue.global(qos: .userInitiated).async {
             aiSnapshot = AIEditorAndModelScanner.scanAll(
                 homeDir: homeDir,
-                runningBundleIDs: runningBundleIDs
+                runningBundleIDs: runningBundleIDs,
+                ignoreManager: ignoreManager
             )
             group.leave()
         }

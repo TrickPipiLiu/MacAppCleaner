@@ -243,6 +243,7 @@ enum SelfTestRunner {
         appendDragDropAndIgnoreListCheck(into: &entries)
         appendSystemToolboxAndSnapshotParserCheck(into: &entries)
         appendMemoryPressureAndGentleQuitSafetyCheck(into: &entries)
+        appendReviewHardeningRegressionCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -1937,5 +1938,94 @@ enum SelfTestRunner {
                 passed: ok
             )
         )
+    }
+
+    private static func appendReviewHardeningRegressionCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let fakeHome = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-review-hardening-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        do {
+            let canonicalHome = fakeHome.resolvingSymlinksInPath().path
+
+            // 1. 冷启动 Dock 拖放暂存队列：入队后首次 drain 返回完整顺序，二次 drain 为空
+            let queue = PendingDropURLQueue()
+            let urlA = URL(fileURLWithPath: "/Applications/DemoA.app")
+            let urlB = URL(fileURLWithPath: "/Applications/DemoB.app")
+            queue.enqueue([urlA])
+            queue.enqueue([urlB])
+            let drained1 = queue.drain()
+            let drained2 = queue.drain()
+            let dropQueueOK = (drained1 == [urlA, urlB]) && drained2.isEmpty
+
+            // 2. SystemMaintenanceService.runProcess 并发管道与超时看门狗验证
+            let echoRes = SystemMaintenanceService.runProcess(executable: "/bin/echo", arguments: ["ok"], timeoutSeconds: 5.0)
+            let sleepRes = SystemMaintenanceService.runProcess(executable: "/bin/sleep", arguments: ["3"], timeoutSeconds: 0.6)
+            let processRunnerOK = (echoRes.exitCode == 0 && echoRes.stdout == "ok" && !echoRes.timedOut) && sleepRes.timedOut
+
+            // 3. AIEditorAndModelScanner & ProjectArtifactScanner 忽略白名单联动过滤验证
+            let ignoreJSON = fakeHome.appendingPathComponent("ignore_review.json")
+            let ignoreMgr = UserIgnoreListManager(storageURL: ignoreJSON)
+
+            let hfModelA = fakeHome.appendingPathComponent(".cache/huggingface/hub/models--Demo--KeepMe")
+            let hfModelB = fakeHome.appendingPathComponent(".cache/huggingface/hub/models--Demo--ShowMe")
+            try fm.createDirectory(at: hfModelA, withIntermediateDirectories: true)
+            try fm.createDirectory(at: hfModelB, withIntermediateDirectories: true)
+            try Data(repeating: 0x11, count: 16_384).write(to: hfModelA.appendingPathComponent("w.bin"))
+            try Data(repeating: 0x22, count: 16_384).write(to: hfModelB.appendingPathComponent("w.bin"))
+            _ = ignoreMgr.addIgnore(kind: .fileOrDevItem, title: "KeepMe", url: hfModelA, note: "test", homeDir: canonicalHome)
+
+            let aiSnap = AIEditorAndModelScanner.scanAll(homeDir: canonicalHome, runningBundleIDs: [], ignoreManager: ignoreMgr)
+            let aiIgnoreOK = aiSnap.modelEntries.count == 1 && aiSnap.modelEntries.first?.modelName == "Demo/ShowMe"
+
+            let wsRoot = fakeHome.appendingPathComponent("Workspace")
+            let projKeep = wsRoot.appendingPathComponent("KeepRepo")
+            let projShow = wsRoot.appendingPathComponent("ShowRepo")
+            try fm.createDirectory(at: projKeep.appendingPathComponent("node_modules/pkg"), withIntermediateDirectories: true)
+            try fm.createDirectory(at: projShow.appendingPathComponent("node_modules/pkg"), withIntermediateDirectories: true)
+            try Data("{\"name\":\"k\"}".utf8).write(to: projKeep.appendingPathComponent("package.json"))
+            try Data("{\"name\":\"s\"}".utf8).write(to: projShow.appendingPathComponent("package.json"))
+            try Data(repeating: 0x33, count: 8192).write(to: projKeep.appendingPathComponent("node_modules/pkg/a.js"))
+            try Data(repeating: 0x44, count: 8192).write(to: projShow.appendingPathComponent("node_modules/pkg/b.js"))
+            _ = ignoreMgr.addIgnore(kind: .fileOrDevItem, title: "KeepRepo", url: projKeep, note: "test", homeDir: canonicalHome)
+
+            let projGroups = ProjectArtifactScanner.scanWorkspaces(roots: [wsRoot], minimumIdleDays: 0, ignoreManager: ignoreMgr)
+            let projIgnoreOK = projGroups.count == 1 && projGroups.first?.projectName == "ShowRepo"
+
+            // 4. 非标准自定义目录拖入 .app 时返回清晰的新手操作引导文案
+            let customApp = fakeHome.appendingPathComponent("CustomTools/MyTool.app")
+            try fm.createDirectory(at: customApp.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+            let customPlist: [String: Any] = ["CFBundleIdentifier": "com.demo.customtool", "CFBundleName": "MyTool"]
+            try PropertyListSerialization.data(fromPropertyList: customPlist, format: .xml, options: 0)
+                .write(to: customApp.appendingPathComponent("Contents/Info.plist"))
+            let dropReason = SafetyGuard.validateDroppedAppBundle(customApp, homeDir: canonicalHome) ?? ""
+            let dropHintOK = dropReason.contains("仅支持直接拖入「应用程序」、下载或桌面目录中的第三方 .app")
+
+            let ok = dropQueueOK && processRunnerOK && aiIgnoreOK && projIgnoreOK && dropHintOK
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "冷启动拖放队列、子进程防死锁超时、全扫描器白名单联动与非标准目录引导回归校验",
+                    targetDescription: "PendingDropURLQueue + runProcess 超时看门狗 + AI/项目扫描白名单过滤 + 友好提示",
+                    expectedOutcome: "冷启动不丢事件、超时安全中断、白名单跨模块一致生效",
+                    actualDetail: ok
+                        ? "冷启动拖放队列、并发管道超时看门狗、AI/项目白名单过滤与自定义目录引导全部通过"
+                        : "全面审查加固回归断言存在未通过项",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "全面审查加固回归夹具测试",
+                    targetDescription: fakeHome.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
     }
 }

@@ -152,7 +152,8 @@ enum ProjectArtifactScanner {
     static func scanWorkspaces(
         roots: [URL],
         minimumIdleDays: Int,
-        now: Date = Date()
+        now: Date = Date(),
+        ignoreManager: UserIgnoreListManager = .shared
     ) -> [ProjectArtifactGroup] {
         let fm = FileManager.default
         var rawArtifactsByProjectRoot: [URL: [(url: URL, kind: ProjectArtifactKind, proof: String)]] = [:]
@@ -187,6 +188,7 @@ enum ProjectArtifactScanner {
         // 多核并行统计每个代码仓库的最新源码活动时间与各构建产物目录体积
         DispatchQueue.concurrentPerform(iterations: projectEntries.count) { idx in
             let (projectRootURL, artifactTuples) = projectEntries[idx]
+            guard !ignoreManager.isIgnored(url: projectRootURL) else { return }
             let localFM = FileManager.default
             let localCalendar = Calendar.current
 
@@ -206,7 +208,8 @@ enum ProjectArtifactScanner {
             let rootPrefix = projectRootURL.path + "/"
 
             for tuple in artifactTuples {
-                guard SafetyGuard.isSafeToTrash(tuple.url) else { continue }
+                guard !ignoreManager.isIgnored(url: tuple.url),
+                      SafetyGuard.isSafeToTrash(tuple.url) else { continue }
                 let bytes = SafetyGuard.calculateSizeBytes(at: tuple.url)
                 guard bytes > 0 else { continue }
 

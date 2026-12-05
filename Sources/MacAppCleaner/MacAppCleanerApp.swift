@@ -84,6 +84,29 @@ enum WindowChromeInteractionLogic {
     }
 }
 
+/// 冷启动 Dock 拖放 URL 暂存队列（解决通过拖放 .app 到 Dock 冷启动应用时 AppViewModel.shared 尚未初始化导致事件丢失的问题）
+final class PendingDropURLQueue: @unchecked Sendable {
+    static let shared = PendingDropURLQueue()
+
+    private let lock = NSLock()
+    private var pendingURLs: [URL] = []
+
+    func enqueue(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        lock.lock()
+        pendingURLs.append(contentsOf: urls)
+        lock.unlock()
+    }
+
+    func drain() -> [URL] {
+        lock.lock()
+        let items = pendingURLs
+        pendingURLs.removeAll()
+        lock.unlock()
+        return items
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
@@ -143,10 +166,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
-    /// 支持将任意 .app 直接拖放到程序坞（Dock）上的 MacAppCleaner 图标触发连根卸载分析
+    /// 支持将任意 .app 直接拖放到程序坞（Dock）上的 MacAppCleaner 图标触发连根卸载分析（冷启动时自动入队待主视图就绪后立即派发）
     func application(_ application: NSApplication, open urls: [URL]) {
         showMainConsoleWindow()
-        AppViewModel.shared?.handleDroppedURLs(urls)
+        if let vm = AppViewModel.shared {
+            vm.handleDroppedURLs(urls)
+        } else {
+            PendingDropURLQueue.shared.enqueue(urls)
+        }
     }
 
     // MARK: - 窗口级 NSEvent 事件监听器（先于 NSTitlebarContainerView 与 NSHostingView 接管 84pt 顶栏拖拽与双击缩放）

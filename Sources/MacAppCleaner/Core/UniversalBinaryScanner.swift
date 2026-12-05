@@ -671,10 +671,8 @@ enum UniversalBinaryScanner {
             }
 
             let fullCmd = shellParts.joined(separator: " && ")
-            let appleScript = "do shell script \(appleScriptQuote(fullCmd)) with administrator privileges"
-            var errDict: NSDictionary?
-            _ = NSAppleScript(source: appleScript)?.executeAndReturnError(&errDict)
-            let authErr = (errDict?[NSAppleScript.errorMessage] as? String) ?? "管理员授权已取消"
+            let adminRes = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: fullCmd)
+            let authErr = adminRes.errorMessage ?? "管理员授权已取消"
 
             for plan in privilegedPlans {
                 let appPath = plan.candidate.app.bundleURL.standardizedFileURL.path
@@ -805,12 +803,5 @@ enum UniversalBinaryScanner {
 
     private static func shellQuote(_ raw: String) -> String {
         "'" + raw.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    private static func appleScriptQuote(_ raw: String) -> String {
-        let escaped = raw
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        return "\"\(escaped)\""
     }
 }
