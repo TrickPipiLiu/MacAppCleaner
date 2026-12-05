@@ -7,7 +7,7 @@ enum OrphanScanner {
         "com.", "org.", "io.", "net.", "app.", "dev.", "me.", "co.", "tv.", "us.", "de.", "uk.", "jp.", "cn.", "cc.", "xyz.", "pro.", "studio.", "software."
     ]
 
-    static func scanOrphans() -> [OrphanGroup] {
+    static func scanOrphans(ignoreManager: UserIgnoreListManager = .shared) -> [OrphanGroup] {
         let footprint = AppScanner.collectInstalledSystemFootprint()
         let fm = FileManager.default
         let home = NSHomeDirectory()
@@ -39,6 +39,7 @@ enum OrphanScanner {
             }
 
             for itemURL in children {
+                guard !ignoreManager.isIgnored(url: itemURL) else { continue }
                 guard SafetyGuard.isSafeToTrash(itemURL) else { continue }
                 let rawName = itemURL.lastPathComponent
                 let lowerName = rawName.lowercased()
@@ -120,6 +121,9 @@ enum OrphanScanner {
 
         var groups: [OrphanGroup] = []
         for (key, items) in groupedItems {
+            if ignoreManager.isIgnored(bundleIdentifier: key, customKey: "orphan:\(key)") {
+                continue
+            }
             let hasBroken = brokenLaunchGroupKeys.contains(key)
             let sortedItems = items.sorted { $0.sizeBytes > $1.sizeBytes }
             let friendlyTitle = inferReadableName(fromGroupKey: key)

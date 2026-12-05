@@ -103,7 +103,8 @@ enum SmartCareScanner {
         homeDir: String = NSHomeDirectory(),
         runningBundleIDs: Set<String>,
         runningAppNames: Set<String>,
-        includeGlobalDevAndOrphans: Bool = true
+        includeGlobalDevAndOrphans: Bool = true,
+        ignoreManager: UserIgnoreListManager = .shared
     ) -> SmartCareReport {
         let start = DispatchTime.now()
 
@@ -120,7 +121,8 @@ enum SmartCareScanner {
                 homeDir: homeDir,
                 includeSystemDiagnosticReports: includeGlobalDevAndOrphans,
                 runningBundleIDs: runningBundleIDs,
-                runningAppNames: runningAppNames
+                runningAppNames: runningAppNames,
+                ignoreManager: ignoreManager
             )
             group.leave()
         }
@@ -137,13 +139,16 @@ enum SmartCareScanner {
         if includeGlobalDevAndOrphans {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
-                devCacheResults = DevCacheScanner.scanAllDeveloperCaches(runningBundleIDs: runningBundleIDs).items
+                devCacheResults = DevCacheScanner.scanAllDeveloperCaches(
+                    runningBundleIDs: runningBundleIDs,
+                    ignoreManager: ignoreManager
+                ).items
                 group.leave()
             }
 
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
-                orphanGroups = OrphanScanner.scanOrphans()
+                orphanGroups = OrphanScanner.scanOrphans(ignoreManager: ignoreManager)
                 group.leave()
             }
         }
@@ -160,6 +165,7 @@ enum SmartCareScanner {
             bytes: Int64
         ) -> LeftoverItem? {
             guard bytes > 0 else { return nil }
+            guard !ignoreManager.isIgnored(url: url) else { return nil }
             guard SafetyGuard.rejectionReason(for: url, homeDir: homeDir) == nil else { return nil }
             guard !SafetyGuard.requiresAdminToModify(url) else { return nil }
 

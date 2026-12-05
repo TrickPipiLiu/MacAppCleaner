@@ -121,6 +121,9 @@ struct SafetyAuditView: View {
                     }
                     .elevatedCard(padding: 16, cornerRadius: 14)
 
+                    // 个人永久忽略白名单管理卡片
+                    UserIgnoredAllowlistCard(viewModel: viewModel)
+
                     // 五大防御域分组卡片
                     if let report = viewModel.safetyAuditReport {
                         ForEach(SafetyAuditDomain.allCases) { domain in
@@ -199,10 +202,111 @@ struct SafetyAuditView: View {
             }
         }
         .background(AppTheme.canvasBackground)
+        .confirmationDialog(
+            "确认清空全部个人忽略白名单？",
+            isPresented: $viewModel.showClearIgnoredListConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("清空忽略列表（恢复扫描显示）", role: .destructive) {
+                viewModel.clearAllIgnoredEntries()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("清空不会删除硬盘上的任何文件，仅让曾被隐藏的应用或缓存目录恢复出现在扫描列表中。")
+        }
         .task {
             if viewModel.safetyAuditReport == nil {
                 await viewModel.runSafetySelfAudit()
             }
         }
+    }
+}
+
+private struct UserIgnoredAllowlistCard: View {
+    @ObservedObject var viewModel: AppViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "eye.slash.circle.fill")
+                    .font(.system(size: 15.5))
+                    .foregroundStyle(AppTheme.brand)
+                Text("个人永久忽略白名单（豁免保护列表）")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(AppTheme.textPrimary)
+
+                StatusTagPill(
+                    text: viewModel.ignoredEntries.isEmpty ? "暂未添加" : "已保护 \(viewModel.ignoredEntries.count) 项",
+                    tone: viewModel.ignoredEntries.isEmpty ? .slate : .accent
+                )
+
+                Spacer()
+
+                if !viewModel.ignoredEntries.isEmpty {
+                    Button("清空全部") {
+                        viewModel.showClearIgnoredListConfirm = true
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+                }
+            }
+
+            if viewModel.ignoredEntries.isEmpty {
+                Text("在「应用连根卸载」「日常垃圾清理」或「孤儿残留清理」中点击条目的眼睛斜杠图标（或右键菜单），即可将想要长期保留的应用、词库或存档加入此处永久免打扰。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textSecondary)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(viewModel.ignoredEntries.enumerated()), id: \.element.id) { idx, entry in
+                        HStack(spacing: 12) {
+                            Image(systemName: entry.kind.icon)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(AppTheme.brand)
+                                .frame(width: 28, height: 28)
+                                .background(AppTheme.brand.opacity(0.10))
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 2.5) {
+                                HStack(spacing: 7) {
+                                    Text(entry.title)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .lineLimit(1)
+                                    StatusTagPill(text: entry.kind.rawValue, tone: .slate)
+                                }
+
+                                Text(entry.displaySubtitle)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(AppTheme.textTertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+
+                            Spacer(minLength: 8)
+
+                            if let path = entry.canonicalPath, FileManager.default.fileExists(atPath: path) {
+                                FinderRevealButton(path: path, tooltip: "在访达中定位该豁免项")
+                            }
+
+                            Button("恢复显示") {
+                                viewModel.removeIgnoredEntry(entry)
+                            }
+                            .buttonStyle(SubtleSecondaryButtonStyle())
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+
+                        if idx < viewModel.ignoredEntries.count - 1 {
+                            Rectangle()
+                                .fill(AppTheme.dividerLine)
+                                .frame(height: 1)
+                                .padding(.leading, 48)
+                        }
+                    }
+                }
+                .background(AppTheme.subtleFill.opacity(0.55))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .elevatedCard(padding: 16, cornerRadius: 14)
     }
 }

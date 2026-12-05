@@ -240,6 +240,7 @@ enum SelfTestRunner {
         appendAIEditorAndLocalModelsCheck(into: &entries)
         appendNoviceAntiMisoperationCheck(into: &entries)
         appendSmartCarePureSafetyIsolationCheck(into: &entries)
+        appendDragDropAndIgnoreListCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -1656,6 +1657,152 @@ enum SelfTestRunner {
                 SafetyCheckEntry(
                     domain: .dynamicFixtures,
                     title: "一键安全体检夹具测试",
+                    targetDescription: fakeHome.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
+    }
+
+    private static func appendDragDropAndIgnoreListCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let fakeHome = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-dropignore-fixture-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        do {
+            let canonicalHome = fakeHome.resolvingSymlinksInPath().path
+            let downloads = fakeHome.appendingPathComponent("Downloads")
+            try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
+
+            // 1. 合法位于 ~/Downloads 的独立第三方 .app 拖放准入测试
+            let validDropApp = downloads.appendingPathComponent("DemoDropTool.app")
+            let validMacOS = validDropApp.appendingPathComponent("Contents/MacOS")
+            try fm.createDirectory(at: validMacOS, withIntermediateDirectories: true)
+            let validPlist: [String: Any] = [
+                "CFBundleIdentifier": "com.thirdparty.demodrop",
+                "CFBundleName": "DemoDropTool",
+                "CFBundleShortVersionString": "1.0"
+            ]
+            let validPlistData = try PropertyListSerialization.data(fromPropertyList: validPlist, format: .xml, options: 0)
+            try validPlistData.write(to: validDropApp.appendingPathComponent("Contents/Info.plist"))
+            try Data(repeating: 0xCF, count: 4096).write(to: validMacOS.appendingPathComponent("DemoDropTool"))
+
+            // 2. 伪装改名为 .app 但缺少 Contents/Info.plist 的普通文件夹（必须拦截！）
+            let fakeRenamedFolder = downloads.appendingPathComponent("重要项目资料.app")
+            try fm.createDirectory(at: fakeRenamedFolder, withIntermediateDirectories: true)
+            try Data("doc".utf8).write(to: fakeRenamedFolder.appendingPathComponent("合同.pdf"))
+
+            // 3. 嵌套在主应用内部的辅助子 .app（严禁单独拖入拆包删除！）
+            let nestedHelperApp = validDropApp.appendingPathComponent("Contents/Helpers/Helper.app")
+            try fm.createDirectory(at: nestedHelperApp.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+            try validPlistData.write(to: nestedHelperApp.appendingPathComponent("Contents/Info.plist"))
+
+            // 4. MacAppCleaner 自身与 SIP 系统核心应用（必须拦截！）
+            let selfMockApp = downloads.appendingPathComponent("MacAppCleaner.app")
+            try fm.createDirectory(at: selfMockApp.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+            let selfPlist: [String: Any] = ["CFBundleIdentifier": "com.trickpipiliu.MacAppCleaner", "CFBundleName": "MacAppCleaner"]
+            try PropertyListSerialization.data(fromPropertyList: selfPlist, format: .xml, options: 0)
+                .write(to: selfMockApp.appendingPathComponent("Contents/Info.plist"))
+
+            let validAllowed = SafetyGuard.validateDroppedAppBundle(
+                validDropApp,
+                homeDir: canonicalHome,
+                selfBundleID: "com.trickpipiliu.MacAppCleaner"
+            ) == nil
+            let fakeBlocked = SafetyGuard.validateDroppedAppBundle(fakeRenamedFolder, homeDir: canonicalHome) != nil
+            let nestedBlocked = SafetyGuard.validateDroppedAppBundle(nestedHelperApp, homeDir: canonicalHome) != nil
+            let selfBlocked = SafetyGuard.validateDroppedAppBundle(
+                selfMockApp,
+                homeDir: canonicalHome,
+                selfBundleID: "com.trickpipiliu.MacAppCleaner"
+            ) != nil
+            let sipBlocked = SafetyGuard.validateDroppedAppBundle(
+                URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"),
+                homeDir: canonicalHome
+            ) != nil
+
+            // 5. 独立 JSON 白名单持久化、防整盘屏蔽父目录与跨扫描器过滤验证
+            let ignoreJSON = fakeHome.appendingPathComponent("ignored_test.json")
+            let ignoreMgr = UserIgnoreListManager(storageURL: ignoreJSON)
+
+            // 禁止将整个 ~/Downloads 或 /Applications 顶级容器加入忽略
+            let rootIgnoreRejected = !ignoreMgr.addIgnore(
+                kind: .cacheOrJunk,
+                title: "DownloadsRoot",
+                url: downloads,
+                note: "bad",
+                homeDir: canonicalHome
+            )
+
+            let ignoredCacheDir = fakeHome.appendingPathComponent("Library/Caches/com.keepforever.demo")
+            let normalCacheDir = fakeHome.appendingPathComponent("Library/Caches/com.cleanme.demo")
+            try fm.createDirectory(at: ignoredCacheDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: normalCacheDir, withIntermediateDirectories: true)
+            try Data(repeating: 0x31, count: 90_000).write(to: ignoredCacheDir.appendingPathComponent("a.cache"))
+            try Data(repeating: 0x32, count: 90_000).write(to: normalCacheDir.appendingPathComponent("b.cache"))
+
+            let addedCacheOK = ignoreMgr.addIgnore(
+                kind: .cacheOrJunk,
+                title: "KeepForeverCache",
+                url: ignoredCacheDir,
+                note: "test",
+                homeDir: canonicalHome
+            )
+            let addedAppOK = ignoreMgr.addIgnore(
+                kind: .appBundle,
+                title: "DemoDropTool",
+                url: validDropApp,
+                bundleIdentifier: "com.thirdparty.demodrop",
+                note: "app",
+                homeDir: canonicalHome
+            )
+
+            // 重新从磁盘加载新实例验证 JSON 持久化
+            let reloadedMgr = UserIgnoreListManager(storageURL: ignoreJSON)
+            let persistedOK = reloadedMgr.count == 2
+                && reloadedMgr.isIgnored(url: ignoredCacheDir)
+                && reloadedMgr.isIgnored(bundleIdentifier: "com.thirdparty.demodrop")
+
+            let smartCareReport = SmartCareScanner.runScan(
+                homeDir: canonicalHome,
+                runningBundleIDs: [],
+                runningAppNames: [],
+                includeGlobalDevAndOrphans: false,
+                ignoreManager: reloadedMgr
+            )
+            let smartPaths = Set(smartCareReport.selectedItems.map { $0.url.resolvingSymlinksInPath().path })
+            let cacheFilteredOK = !smartPaths.contains(ignoredCacheDir.resolvingSymlinksInPath().path)
+                && smartPaths.contains(normalCacheDir.resolvingSymlinksInPath().path)
+
+            // 验证主动拖入已忽略应用时可自动解除忽略
+            let unignoredOK = reloadedMgr.removeAppIgnoreIfPresent(
+                bundleURL: validDropApp,
+                bundleIdentifier: "com.thirdparty.demodrop"
+            ) && !reloadedMgr.isIgnored(bundleIdentifier: "com.thirdparty.demodrop")
+
+            let ok = validAllowed && fakeBlocked && nestedBlocked && selfBlocked && sipBlocked
+                && rootIgnoreRejected && addedCacheOK && addedAppOK && persistedOK && cacheFilteredOK && unignoredOK
+
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "拖放 .app 连根卸载防呆校验与个人永久忽略白名单持久化过滤校验",
+                    targetDescription: "下载目录独立 .app 放行 + 伪装文件夹/子程序/SIP 拦截 + JSON 白名单跨扫描器豁免",
+                    expectedOutcome: "合法拖放应用放行，越界目标拦截，白名单持久化生效",
+                    actualDetail: ok
+                        ? "外部独立 .app 放行，伪装 .app 文件夹/嵌套子程序/自身/SIP 全部拦截，白名单 JSON 持久化与一键体检联动豁免全部通过"
+                        : "拖放应用防呆校验或忽略白名单断言未通过",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "拖放与忽略白名单夹具测试",
                     targetDescription: fakeHome.path,
                     expectedOutcome: "正常运行",
                     actualDetail: "夹具异常：\(error.localizedDescription)",

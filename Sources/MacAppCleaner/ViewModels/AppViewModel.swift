@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 enum SidebarSection: String, CaseIterable, Identifiable {
     case smartCare = "一键安全体检"
@@ -79,10 +80,18 @@ struct StatusBanner: Identifiable {
 @MainActor
 final class AppViewModel: ObservableObject {
 
+    static weak var shared: AppViewModel?
+
     private static let savedProjectRootsKey = "MacAppCleaner.SavedProjectWorkspaceRoots"
     private static let savedLargeDupRootsKey = "MacAppCleaner.SavedLargeDuplicateScanRoots"
 
     @Published var selectedSection: SidebarSection = .smartCare
+    @Published var isDropTargetHighlighted: Bool = false
+
+    // 个人永久忽略白名单状态
+    @Published private(set) var ignoredEntries: [IgnoredEntry] = []
+    @Published private(set) var ignoredAppsCount: Int = 0
+    @Published var showClearIgnoredListConfirm: Bool = false
 
     // 模块 0：一键安全体检首页总览（Smart Care）
     @Published var smartCareReport: SmartCareReport? = nil
@@ -269,7 +278,9 @@ final class AppViewModel: ObservableObject {
     let diskMonitor = DiskSpaceMonitor()
 
     init() {
+        Self.shared = self
         refreshPermissionState()
+        ignoredEntries = UserIgnoreListManager.shared.allEntries()
         historyRecords = CleanerService.loadHistory()
         loadInitialProjectScanRoots()
         loadInitialLargeDupScanRoots()
@@ -302,8 +313,21 @@ final class AppViewModel: ObservableObject {
     }
 
     private func rebuildDisplayedApps() {
+        let ignoreMgr = UserIgnoreListManager.shared
+        var hiddenCount = 0
+        var visibleInstalled: [InstalledApp] = []
+        visibleInstalled.reserveCapacity(installedApps.count)
+        for app in installedApps {
+            if ignoreMgr.isIgnored(url: app.bundleURL, bundleIdentifier: app.bundleIdentifier) {
+                hiddenCount += 1
+            } else {
+                visibleInstalled.append(app)
+            }
+        }
+        ignoredAppsCount = hiddenCount
+
         let q = appSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let searchMatched = q.isEmpty ? installedApps : installedApps.filter {
+        let searchMatched = q.isEmpty ? visibleInstalled : visibleInstalled.filter {
             $0.displayName.lowercased().contains(q)
             || $0.name.lowercased().contains(q)
             || $0.bundleIdentifier.lowercased().contains(q)
@@ -2096,6 +2120,302 @@ final class AppViewModel: ObservableObject {
         historyRecords = CleanerService.loadHistory()
         presentCleanupOutcome(outcome, titlePrefix: "一键安全体检清理完成")
         await runSmartCareScan()
+    }
+
+    // MARK: - 拖放 .app 连根卸载、永久忽略白名单与全局快捷键控制流
+
+    /// 响应全窗口 SwiftUI .onDrop 拖放事件（无需 @State，高亮态统一由 ViewModel 托管）
+    func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        let fileType = UTType.fileURL.identifier
+        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(fileType) }
+        guard !matching.isEmpty else { return false }
+
+        Task {
+            var resolvedURLs: [URL] = []
+            for provider in matching {
+                if let url = await Self.extractFileURL(from: provider) {
+                    resolvedURLs.append(url)
+                }
+            }
+            if !resolvedURLs.isEmpty {
+                await MainActor.run {
+                    self.handleDroppedURLs(resolvedURLs)
+                }
+            }
+        }
+        return true
+    }
+
+    private static func extractFileURL(from provider: NSItemProvider) async -> URL? {
+        let typeID = UTType.fileURL.identifier
+        return await withCheckedContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: typeID, options: nil) { item, _ in
+                if let data = item as? Data,
+                   let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    continuation.resume(returning: url)
+                } else if let url = item as? URL {
+                    continuation.resume(returning: url)
+                } else if let nsurl = item as? NSURL {
+                    continuation.resume(returning: nsurl as URL)
+                } else {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    /// 通过文件面板手动挑选任意目录（如下载或桌面）的第三方 .app 执行连根卸载分析
+    func pickExternalAppBundleToUninstall() {
+        let panel = NSOpenPanel()
+        panel.title = "选择要深度分析残留并连根卸载的应用程序 (.app)"
+        panel.prompt = "分析关联残留"
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.treatsFilePackagesAsDirectories = false
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+
+        if panel.runModal() == .OK, let chosenURL = panel.url {
+            handleDroppedURLs([chosenURL])
+        }
+    }
+
+    /// 统一处理拖入窗口、拖上 Dock 图标或文件面板选中的 .app 应用包
+    func handleDroppedURLs(_ urls: [URL]) {
+        AppDelegate.shared?.showMainConsoleWindow()
+
+        guard let targetURL = urls.first(where: { $0.pathExtension.lowercased() == "app" }) ?? urls.first else {
+            return
+        }
+
+        if let rejectReason = SafetyGuard.validateDroppedAppBundle(targetURL) {
+            statusBanner = StatusBanner(
+                isWarning: true,
+                title: "防误删安全引擎已拦截该拖放项目",
+                detail: rejectReason
+            )
+            return
+        }
+
+        let unignored = UserIgnoreListManager.shared.removeAppIgnoreIfPresent(
+            bundleURL: targetURL,
+            bundleIdentifier: ""
+        )
+        if unignored {
+            ignoredEntries = UserIgnoreListManager.shared.allEntries()
+        }
+
+        Task {
+            let inspected = await Task.detached(priority: .userInitiated) {
+                AppScanner.inspectSingleAppBundle(at: targetURL, isInTrash: false)
+            }.value
+
+            guard let app = inspected, !app.isAppleProtected else {
+                statusBanner = StatusBanner(
+                    isWarning: true,
+                    title: "无法加载该应用进行卸载",
+                    detail: "该应用属于受保护的系统组件或包结构不完整。"
+                )
+                return
+            }
+
+            if UserIgnoreListManager.shared.removeAppIgnoreIfPresent(
+                bundleURL: app.bundleURL,
+                bundleIdentifier: app.bundleIdentifier
+            ) {
+                ignoredEntries = UserIgnoreListManager.shared.allEntries()
+            }
+
+            appSearchQuery = ""
+            appSourceFilter = .all
+            cachedLeftoversByAppID.removeValue(forKey: app.id)
+
+            var updated = installedApps
+            if let existingIdx = updated.firstIndex(where: { $0.id == app.id }) {
+                updated[existingIdx] = app
+            } else {
+                updated.insert(app, at: 0)
+            }
+            installedApps = updated
+            selectedSection = .uninstaller
+            selectedAppID = app.id
+
+            await scanLeftoversForSelectedApp()
+
+            let assocCount = max(0, currentAppLeftovers.count - 1)
+            statusBanner = StatusBanner(
+                isWarning: false,
+                title: "已载入拖放应用「\(app.displayName)」",
+                detail: "共检出 \(assocCount) 处关联残留路径，核对右侧列表后即可安全移入废纸篓。"
+            )
+        }
+    }
+
+    /// ⌘R 全局快捷键：刷新当前所在模块
+    func refreshCurrentSection() {
+        Task {
+            switch selectedSection {
+            case .smartCare:
+                await runSmartCareScan()
+            case .uninstaller:
+                await loadInstalledApps()
+            case .universalThinning:
+                await runUniversalBinaryScan()
+            case .systemJunk:
+                await runSystemJunkScan()
+            case .spaceLens:
+                await runSpaceLensScan()
+            case .largeAndDuplicates:
+                await runLargeAndDuplicatesScan()
+            case .developerCaches:
+                switch devSubTab {
+                case .globalCaches:
+                    await runDevCachesScan()
+                case .projectArtifacts:
+                    await runProjectArtifactsScan()
+                case .simulatorsAndDocker:
+                    await runSimulatorsAndDockerScan()
+                case .aiEditorsAndModels:
+                    await runAIEditorAndModelsScan()
+                }
+            case .orphans:
+                await runOrphanScan()
+            case .daemonsAndReceipts:
+                await runSystemServicesScan()
+            case .trashMonitor:
+                diskMonitor.refreshAsync()
+            case .safetyAudit:
+                await runSafetySelfAudit()
+            case .history:
+                historyRecords = CleanerService.loadHistory()
+            }
+        }
+    }
+
+    // MARK: - 永久忽略白名单增删动作
+
+    func ignoreInstalledApp(_ app: InstalledApp) {
+        let ok = UserIgnoreListManager.shared.addIgnore(
+            kind: .appBundle,
+            title: app.displayName,
+            url: app.bundleURL,
+            bundleIdentifier: app.bundleIdentifier,
+            note: "应用卸载与架构瘦身列表中永久隐藏"
+        )
+        guard ok else { return }
+        ignoredEntries = UserIgnoreListManager.shared.allEntries()
+        universalCandidates.removeAll { $0.id == app.id }
+        rebuildDisplayedApps()
+        if selectedAppID == app.id {
+            if let next = displayedApps.first {
+                selectApp(next)
+            } else {
+                selectedAppID = nil
+                currentAppLeftovers = []
+            }
+        }
+        statusBanner = StatusBanner(
+            isWarning: false,
+            title: "已将「\(app.displayName)」加入永久忽略白名单",
+            detail: "后续扫描将自动豁免隐藏该应用；可随时在「安全边界自检」页面一键恢复显示。"
+        )
+    }
+
+    func ignoreSystemJunkItem(_ item: SystemJunkItem) {
+        let ok = UserIgnoreListManager.shared.addIgnore(
+            kind: .cacheOrJunk,
+            title: item.title,
+            url: item.url,
+            note: item.kind.rawValue
+        )
+        guard ok else { return }
+        ignoredEntries = UserIgnoreListManager.shared.allEntries()
+        systemJunkItems.removeAll { $0.id == item.id }
+        removeIgnoredURLFromSmartCare(item.url)
+        statusBanner = StatusBanner(
+            isWarning: false,
+            title: "已忽略「\(item.title)」",
+            detail: "日常垃圾与一键安全体检将不再提示此目录；可在「安全边界自检」中随时恢复。"
+        )
+    }
+
+    func ignoreOrphanGroup(_ group: OrphanGroup) {
+        let ok = UserIgnoreListManager.shared.addIgnore(
+            kind: .orphanGroup,
+            title: "\(group.displayTitle) (\(group.identifierHint))",
+            bundleIdentifier: group.identifierHint,
+            customKey: "orphan:\(group.id)",
+            note: "孤儿残留分组（共 \(group.items.count) 处路径）永久豁免保护"
+        )
+        guard ok else { return }
+        ignoredEntries = UserIgnoreListManager.shared.allEntries()
+        orphanGroups.removeAll { $0.id == group.id }
+        for item in group.items {
+            removeIgnoredURLFromSmartCare(item.url)
+        }
+        statusBanner = StatusBanner(
+            isWarning: false,
+            title: "已将孤儿分组「\(group.displayTitle)」加入保护白名单",
+            detail: "以后扫描孤儿残留与一键体检将自动跳过该分组；可在「安全边界自检」随时恢复。"
+        )
+    }
+
+    func ignoreDevCacheItem(_ item: DevCacheItem) {
+        let ok = UserIgnoreListManager.shared.addIgnore(
+            kind: .fileOrDevItem,
+            title: item.title,
+            url: item.url,
+            note: item.ecosystem.rawValue
+        )
+        guard ok else { return }
+        ignoredEntries = UserIgnoreListManager.shared.allEntries()
+        devCacheItems.removeAll { $0.id == item.id }
+        removeIgnoredURLFromSmartCare(item.url)
+        statusBanner = StatusBanner(
+            isWarning: false,
+            title: "已忽略开发缓存「\(item.title)」",
+            detail: "后续开发者缓存与一键体检将自动跳过此目录；可在「安全边界自检」随时恢复。"
+        )
+    }
+
+    func removeIgnoredEntry(_ entry: IgnoredEntry) {
+        UserIgnoreListManager.shared.removeIgnore(id: entry.id)
+        ignoredEntries = UserIgnoreListManager.shared.allEntries()
+        rebuildDisplayedApps()
+        if selectedAppID == nil, let first = displayedApps.first {
+            selectApp(first)
+        }
+        statusBanner = StatusBanner(
+            isWarning: false,
+            title: "已从白名单恢复「\(entry.title)」",
+            detail: "重新扫描对应模块后即可再次看到该项目。"
+        )
+    }
+
+    func clearAllIgnoredEntries() {
+        UserIgnoreListManager.shared.clearAll()
+        ignoredEntries = []
+        rebuildDisplayedApps()
+        statusBanner = StatusBanner(
+            isWarning: false,
+            title: "已清空个人永久忽略白名单",
+            detail: "所有曾被隐藏的应用与缓存目录均已恢复正常扫描。"
+        )
+    }
+
+    private func removeIgnoredURLFromSmartCare(_ url: URL) {
+        guard var rep = smartCareReport else { return }
+        let targetCanonical = url.resolvingSymlinksInPath().path
+        for bIdx in rep.buckets.indices {
+            rep.buckets[bIdx].items.removeAll { item in
+                let itemCanonical = item.url.resolvingSymlinksInPath().path
+                return itemCanonical == targetCanonical || itemCanonical.hasPrefix(targetCanonical + "/")
+            }
+            if rep.buckets[bIdx].items.isEmpty {
+                rep.buckets[bIdx].isSelected = false
+            }
+        }
+        smartCareReport = rep
     }
 
     // MARK: - 通用结果横幅提示

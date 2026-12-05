@@ -191,9 +191,15 @@ struct SystemJunkCleanerView: View {
 
                                     VStack(spacing: 0) {
                                         ForEach(Array(groupItems.enumerated()), id: \.element.id) { idx, item in
-                                            SystemJunkRowView(item: item) {
-                                                viewModel.toggleSystemJunkSelection(id: item.id)
-                                            }
+                                            SystemJunkRowView(
+                                                item: item,
+                                                onToggle: {
+                                                    viewModel.toggleSystemJunkSelection(id: item.id)
+                                                },
+                                                onIgnore: {
+                                                    viewModel.ignoreSystemJunkItem(item)
+                                                }
+                                            )
                                             .padding(.horizontal, 16)
                                             .padding(.vertical, 11)
 
@@ -286,6 +292,7 @@ private struct JunkKindFilterPill: View {
 private struct SystemJunkRowView: View {
     let item: SystemJunkItem
     let onToggle: () -> Void
+    let onIgnore: () -> Void
 
     private var tierTone: SemanticTone {
         switch item.safetyTier {
@@ -348,7 +355,30 @@ private struct SystemJunkRowView: View {
                 .monospacedDigit()
                 .foregroundStyle(AppTheme.textPrimary)
 
+            Button(action: onIgnore) {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppTheme.textTertiary)
+                    .frame(width: 28, height: 28)
+                    .background(AppTheme.subtleFill)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("加入永久忽略白名单（以后不再扫描提示此项）")
+
             FinderRevealButton(path: item.path, tooltip: "在访达中定位核实该文件")
+        }
+        .contextMenu {
+            Button {
+                PermissionManager.revealInFinder(path: item.path)
+            } label: {
+                Label("在访达中查看", systemImage: "folder")
+            }
+            Button {
+                onIgnore()
+            } label: {
+                Label("加入忽略白名单（以后不再提示）", systemImage: "eye.slash")
+            }
         }
     }
 }

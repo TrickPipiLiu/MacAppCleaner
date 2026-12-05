@@ -55,7 +55,8 @@ enum LargeAndDuplicateScanner {
         homeDir: String = NSHomeDirectory(),
         largeFileThresholdBytes: Int64,
         minimumDuplicateBytes: Int64 = 1_048_576,
-        autoSelectExtraDuplicates: Bool = true
+        autoSelectExtraDuplicates: Bool = true,
+        ignoreManager: UserIgnoreListManager = .shared
     ) -> ScanReport {
         let validRoots = roots
             .map(\.standardizedFileURL)
@@ -68,7 +69,8 @@ enum LargeAndDuplicateScanner {
         let candidates = enumerateSafeRegularFiles(
             in: validRoots,
             homeDir: homeDir,
-            minInterestedBytes: min(largeFileThresholdBytes, minimumDuplicateBytes)
+            minInterestedBytes: min(largeFileThresholdBytes, minimumDuplicateBytes),
+            ignoreManager: ignoreManager
         )
 
         let now = Date()
@@ -108,7 +110,8 @@ enum LargeAndDuplicateScanner {
     private static func enumerateSafeRegularFiles(
         in roots: [URL],
         homeDir: String,
-        minInterestedBytes: Int64
+        minInterestedBytes: Int64,
+        ignoreManager: UserIgnoreListManager
     ) -> [CandidateFile] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [
@@ -161,6 +164,7 @@ enum LargeAndDuplicateScanner {
 
                 let std = url.standardizedFileURL
                 guard !seenPaths.contains(std.path) else { continue }
+                guard !ignoreManager.isIgnored(url: std) else { continue }
                 guard SafetyGuard.rejectionReasonForUserExplicitFile(for: std, allowedScanRoots: roots, homeDir: homeDir) == nil else {
                     continue
                 }

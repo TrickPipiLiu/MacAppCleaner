@@ -81,7 +81,10 @@ enum DevCacheScanner {
     }
 
     /// 执行全量开发者缓存扫描（先极速收集候选，再多核并发统计 C 级 fts 目录体积）
-    static func scanAllDeveloperCaches(runningBundleIDs: Set<String>) -> DevCacheScanReport {
+    static func scanAllDeveloperCaches(
+        runningBundleIDs: Set<String>,
+        ignoreManager: UserIgnoreListManager = .shared
+    ) -> DevCacheScanReport {
         let home = NSHomeDirectory()
         let fm = FileManager.default
         var pending: [PendingDevCacheCandidate] = []
@@ -99,6 +102,7 @@ enum DevCacheScanner {
         ) {
             let stdPath = url.standardizedFileURL.path
             guard fm.fileExists(atPath: stdPath),
+                  !ignoreManager.isIgnored(url: url),
                   SafetyGuard.isSafeToTrash(url),
                   seenPaths.insert(stdPath).inserted else {
                 return

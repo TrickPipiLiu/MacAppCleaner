@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MainWindowView: View {
     @ObservedObject var viewModel: AppViewModel
@@ -161,6 +162,15 @@ struct MainWindowView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AppTheme.canvasBackground)
         }
+        .overlay {
+            if viewModel.isDropTargetHighlighted {
+                AppDropTargetOverlayView()
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [UTType.fileURL], isTargeted: $viewModel.isDropTargetHighlighted) { providers in
+            viewModel.handleDroppedProviders(providers)
+        }
         .sheet(item: Binding(
             get: { viewModel.trashWatcher.activeAlertEvent },
             set: { viewModel.trashWatcher.activeAlertEvent = $0 }
@@ -174,6 +184,50 @@ struct MainWindowView: View {
         .task {
             if viewModel.installedApps.isEmpty {
                 await viewModel.loadInstalledApps()
+            }
+        }
+    }
+}
+
+private struct AppDropTargetOverlayView: View {
+    var body: some View {
+        ZStack {
+            AppTheme.brand.opacity(0.11)
+                .ignoresSafeArea()
+
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    AppTheme.brand,
+                    style: StrokeStyle(lineWidth: 2.5, dash: [9, 6])
+                )
+                .padding(16)
+
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(AppTheme.brand.opacity(0.14))
+                        .frame(width: 68, height: 68)
+                    Image(systemName: "arrow.down.app.fill")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(AppTheme.brand)
+                }
+
+                Text("松开鼠标 · 立即连根分析该应用残留")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundStyle(AppTheme.textPrimary)
+
+                Text("支持 /Applications、下载或桌面的第三方 .app · 自动拦截系统核心组件 · 100% 废纸篓可逆保护")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(AppTheme.textSecondary)
+            }
+            .padding(.horizontal, 34)
+            .padding(.vertical, 28)
+            .background(AppTheme.cardSurface.opacity(0.96))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .shadow(color: AppTheme.brand.opacity(0.22), radius: 18, y: 6)
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(AppTheme.brand.opacity(0.32), lineWidth: 1)
             }
         }
     }

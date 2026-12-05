@@ -57,6 +57,18 @@ struct AppUninstallerView: View {
                     .buttonStyle(SubtleSecondaryButtonStyle())
 
                     Button {
+                        viewModel.pickExternalAppBundleToUninstall()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.app")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("选择/拖入 .app")
+                        }
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+                    .help("也可直接将任意第三方 .app 拖入本窗口或 Dock 图标（快捷键 ⌘O）")
+
+                    Button {
                         Task { await viewModel.loadInstalledApps() }
                     } label: {
                         HStack(spacing: 5) {
@@ -102,10 +114,14 @@ struct AppUninstallerView: View {
                                     AppListRowCard(
                                         app: app,
                                         maxBytes: viewModel.displayedMaxAppBytes,
-                                        isSelected: viewModel.selectedAppID == app.id
-                                    ) {
-                                        viewModel.selectApp(app)
-                                    }
+                                        isSelected: viewModel.selectedAppID == app.id,
+                                        onSelect: {
+                                            viewModel.selectApp(app)
+                                        },
+                                        onIgnore: {
+                                            viewModel.ignoreInstalledApp(app)
+                                        }
+                                    )
                                 }
                             }
                             .padding(.horizontal, 12)
@@ -114,7 +130,7 @@ struct AppUninstallerView: View {
                     }
 
                     // 左下角体积汇总统计舱
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         if viewModel.isCalculatingCombinedSizes {
                             ProgressView()
                                 .controlSize(.mini)
@@ -125,12 +141,23 @@ struct AppUninstallerView: View {
                             Image(systemName: "chart.pie.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(AppTheme.brand)
-                            Text("共 \(viewModel.displayedApps.count) 款 · 总占 \(ByteFormatter.string(from: viewModel.displayedCombinedBytes))（残留 \(ByteFormatter.string(from: viewModel.displayedLeftoverBytes))）")
+                            Text("共 \(viewModel.displayedApps.count) 款 · 总占 \(ByteFormatter.string(from: viewModel.displayedCombinedBytes))")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(AppTheme.textSecondary)
                                 .lineLimit(1)
                         }
-                        Spacer(minLength: 0)
+                        Spacer(minLength: 4)
+                        if viewModel.ignoredAppsCount > 0 {
+                            Button {
+                                viewModel.selectedSection = .safetyAudit
+                            } label: {
+                                Text("已忽略 \(viewModel.ignoredAppsCount) 款 ▸")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(AppTheme.brand)
+                            }
+                            .buttonStyle(.plain)
+                            .help("前往白名单管理恢复已隐藏的应用")
+                        }
                     }
                     .padding(.horizontal, 14)
                     .frame(height: 38)
@@ -200,6 +227,19 @@ struct AppUninstallerView: View {
                                 }
 
                                 Spacer()
+
+                                Button {
+                                    viewModel.ignoreInstalledApp(app)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "eye.slash")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text("加入白名单")
+                                            .font(.system(size: 11.5, weight: .medium))
+                                    }
+                                }
+                                .buttonStyle(SubtleSecondaryButtonStyle())
+                                .help("将该应用加入永久忽略白名单，后续卸载与架构瘦身扫描不再显示")
                             }
 
                             // 三列空间拆分统计微卡
@@ -407,6 +447,7 @@ private struct AppListRowCard: View {
     let maxBytes: Int64
     let isSelected: Bool
     let onSelect: () -> Void
+    let onIgnore: () -> Void
 
     var body: some View {
         Button(action: onSelect) {
@@ -483,6 +524,19 @@ private struct AppListRowCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                PermissionManager.revealInFinder(path: app.bundleURL.path)
+            } label: {
+                Label("在访达中查看", systemImage: "folder")
+            }
+            Divider()
+            Button {
+                onIgnore()
+            } label: {
+                Label("加入永久忽略白名单（不再显示）", systemImage: "eye.slash")
+            }
+        }
     }
 }
 

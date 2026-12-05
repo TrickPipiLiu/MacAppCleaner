@@ -263,6 +263,8 @@ struct SpaceLensView: View {
                 }
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.escape, modifiers: [])
+            .help("返回上一级目录（快捷键 Esc 或 ⌘[）")
             .disabled(!canStepUp)
 
             ScrollView(.horizontal, showsIndicators: false) {

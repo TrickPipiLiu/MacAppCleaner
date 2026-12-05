@@ -153,6 +153,24 @@ struct OrphanCleanerView: View {
 
                                     Spacer()
 
+                                    Button {
+                                        viewModel.ignoreOrphanGroup(group)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "eye.slash")
+                                                .font(.system(size: 11, weight: .medium))
+                                            Text("忽略此组")
+                                                .font(.system(size: 11, weight: .medium))
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                        .background(AppTheme.subtleFill)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("将该分组永久加入保护白名单（保留存档/词库不再提示）")
+
                                     Text(ByteFormatter.string(from: group.totalSizeBytes))
                                         .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                         .monospacedDigit()

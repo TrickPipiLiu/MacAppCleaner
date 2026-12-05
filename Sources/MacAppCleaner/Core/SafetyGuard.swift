@@ -369,10 +369,26 @@ enum SafetyGuard {
         url: URL,
         homeDir: String
     ) -> Bool {
-        // 1. 应用程序包：仅允许 /Applications 或 ~/Applications 下的 .app 包本体
-        let appRoots = ["/Applications/", "\(homeDir)/Applications/"]
+        // 1. 应用程序包：允许 /Applications 或 ~/Applications 下的 .app 包本体（严禁拆包删除内部嵌套子程序）
+        let canonicalHomeForApp = URL(fileURLWithPath: homeDir).resolvingSymlinksInPath().path
+        let appRoots = Set(["/Applications/", "\(homeDir)/Applications/", "\(canonicalHomeForApp)/Applications/"])
         if appRoots.contains(where: { standardizedPath.hasPrefix($0) || resolvedPath.hasPrefix($0) }) {
             return url.pathExtension.lowercased() == "app"
+                && !standardizedPath.dropLast(4).lowercased().contains(".app/")
+        }
+
+        // 1b. 用户从「下载」或「桌面」拖放卸载的独立第三方 .app 应用包：必须具备真实 Contents/Info.plist 应用结构（防止普通文件夹伪装改名为 .app 被误删）
+        let userExternalAppRoots = Set([homeDir, canonicalHomeForApp].flatMap {
+            ["\($0)/Downloads/", "\($0)/Desktop/"]
+        })
+        if url.pathExtension.lowercased() == "app",
+           userExternalAppRoots.contains(where: { standardizedPath.hasPrefix($0) || resolvedPath.hasPrefix($0) }),
+           !standardizedPath.dropLast(4).lowercased().contains(".app/") {
+            let isSymlink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+            let infoPlistPath = url.appendingPathComponent("Contents/Info.plist").path
+            if !isSymlink && FileManager.default.fileExists(atPath: infoPlistPath) {
+                return true
+            }
         }
 
         // 2. 精确授权的用户隐藏开发缓存目录
@@ -687,6 +703,74 @@ enum SafetyGuard {
             return "仅允许移入独立常规文件，禁止移除文件夹或应用/照片图库包"
         }
 
+        return nil
+    }
+
+    // MARK: - 拖放 .app 连根卸载专属防呆校验
+
+    /// 校验用户拖入窗口或 Dock 图标的 .app 应用包是否允许执行连根卸载分析（返回 nil 表示合法放行；非 nil 为拦截原因）
+    static func validateDroppedAppBundle(
+        _ url: URL,
+        homeDir: String = NSHomeDirectory(),
+        selfBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> String? {
+        let fm = FileManager.default
+        let stdPath = url.standardizedFileURL.path
+
+        guard url.pathExtension.lowercased() == "app" else {
+            return "仅支持拖入 macOS 应用程序包 (.app)"
+        }
+        guard fm.fileExists(atPath: stdPath) else {
+            return "未找到该应用程序包，可能已被移动或移除"
+        }
+
+        let vals = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .volumeIsReadOnlyKey])
+        if vals?.isSymbolicLink == true {
+            return "不支持直接拖入替身或符号链接快捷方式，请拖入真实的 .app 应用程序包"
+        }
+        if vals?.isDirectory != true {
+            return "目标不是有效的 macOS 应用程序包目录"
+        }
+        if vals?.volumeIsReadOnly == true {
+            return "该应用位于只读安装镜像 (.dmg) 内，请先在访达推出镜像后再清理对应的 .dmg 安装包"
+        }
+        if stdPath.dropLast(4).lowercased().contains(".app/") {
+            return "禁止单独拆除应用内部嵌套的辅助子程序，请拖入外层完整的主应用 (.app)"
+        }
+
+        let stdHome = URL(fileURLWithPath: homeDir).standardizedFileURL.path
+        let trashPrefix = "\(stdHome)/.Trash/"
+        if stdPath.hasPrefix(trashPrefix) {
+            return "该应用已位于废纸篓中，请前往「废纸篓监听与自启」模块直接清理其遗留数据"
+        }
+
+        let blockedAppContainers = ["/System/", "/Library/", "\(stdHome)/Library/"]
+        if blockedAppContainers.contains(where: { stdPath.hasPrefix($0) }) {
+            return "系统组件与资源库内部插件包受防误删保护，不支持作为普通应用拖入卸载"
+        }
+
+        let infoPlistURL = url.appendingPathComponent("Contents/Info.plist")
+        guard let plistData = try? Data(contentsOf: infoPlistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any] else {
+            return "未检测到合法的 Contents/Info.plist 应用结构，已自动拦截防止误删普通文件夹"
+        }
+
+        let rawBundleID = ((plist["CFBundleIdentifier"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawName = (plist["CFBundleName"] as? String) ?? url.deletingPathExtension().lastPathComponent
+        if (!rawBundleID.isEmpty && rawBundleID.lowercased() == (selfBundleID ?? "com.trickpipiliu.macappcleaner").lowercased())
+            || rawName == "MacAppCleaner" {
+            return "禁止在运行过程中卸载 MacAppCleaner 自身"
+        }
+
+        let signInfo = CodeSignInspector.inspect(bundleURL: url)
+        let effectiveID = rawBundleID.isEmpty ? (signInfo.identifier ?? "") : rawBundleID
+        if isAppleProtectedIdentifier(effectiveID, signingAuthority: signInfo.authorityName) || signInfo.isAppleSigned {
+            return "Apple 原生核心系统应用受 SIP 与安全基线保护，禁止卸载"
+        }
+
+        if let guardReason = rejectionReason(for: url, homeDir: homeDir) {
+            return guardReason
+        }
         return nil
     }
 }

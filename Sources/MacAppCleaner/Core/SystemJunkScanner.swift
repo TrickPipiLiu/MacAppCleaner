@@ -51,7 +51,8 @@ enum SystemJunkScanner {
         includeSystemDiagnosticReports: Bool = true,
         runningBundleIDs: Set<String>,
         runningAppNames: Set<String>,
-        minimumCacheBytes: Int64 = 64 * 1024
+        minimumCacheBytes: Int64 = 64 * 1024,
+        ignoreManager: UserIgnoreListManager = .shared
     ) -> [SystemJunkItem] {
         var pendingSpecs: [PendingJunkSpec] = []
         var seenPaths = Set<String>()
@@ -67,6 +68,7 @@ enum SystemJunkScanner {
         ) {
             let std = url.standardizedFileURL
             guard !seenPaths.contains(std.path) else { return }
+            guard !ignoreManager.isIgnored(url: std) else { return }
             guard fm.fileExists(atPath: std.path) else { return }
             guard SafetyGuard.rejectionReason(for: std, homeDir: homeDir) == nil else { return }
             seenPaths.insert(std.path)

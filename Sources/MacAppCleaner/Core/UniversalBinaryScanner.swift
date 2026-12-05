@@ -139,9 +139,11 @@ enum UniversalBinaryScanner {
     static func scanAllInstalledApps(
         hostArch: HostCPUArchitecture = .current,
         runningBundleIDs: Set<String>,
-        runningBundlePaths: Set<String>
+        runningBundlePaths: Set<String>,
+        ignoreManager: UserIgnoreListManager = .shared
     ) -> UniversalScanReport {
         let installedApps = AppScanner.scanInstalledApps(includeAppleAppsInApplicationsFolder: false)
+            .filter { !ignoreManager.isIgnored(url: $0.bundleURL, bundleIdentifier: $0.bundleIdentifier) }
         guard !installedApps.isEmpty else {
             return UniversalScanReport(hostArch: hostArch, candidates: [], alreadySingleArchCount: 0)
         }

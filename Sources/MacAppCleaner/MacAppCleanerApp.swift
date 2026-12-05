@@ -143,6 +143,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    /// 支持将任意 .app 直接拖放到程序坞（Dock）上的 MacAppCleaner 图标触发连根卸载分析
+    func application(_ application: NSApplication, open urls: [URL]) {
+        showMainConsoleWindow()
+        AppViewModel.shared?.handleDroppedURLs(urls)
+    }
+
     // MARK: - 窗口级 NSEvent 事件监听器（先于 NSTitlebarContainerView 与 NSHostingView 接管 84pt 顶栏拖拽与双击缩放）
 
     private func installTitleBarMouseMonitorIfNeeded() {
@@ -343,6 +349,55 @@ struct MacAppCleanerApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1240, height: 800)
+        .commands {
+            CommandMenu("扫描与操作") {
+                Button("刷新 / 重新扫描当前模块") {
+                    AppDelegate.shared?.showMainConsoleWindow()
+                    viewModel.refreshCurrentSection()
+                }
+                .keyboardShortcut("r", modifiers: [.command])
+
+                Button("选择外部应用 (.app) 连根卸载...") {
+                    AppDelegate.shared?.showMainConsoleWindow()
+                    viewModel.pickExternalAppBundleToUninstall()
+                }
+                .keyboardShortcut("o", modifiers: [.command])
+
+                Divider()
+
+                Button("空间透视：返回上一级目录") {
+                    viewModel.stepUpSpaceLensParent()
+                }
+                .keyboardShortcut("[", modifiers: [.command])
+                .disabled(viewModel.selectedSection != .spaceLens || viewModel.spaceLensBreadcrumbIDs.count <= 1)
+            }
+
+            CommandMenu("模块导航") {
+                Button("一键安全体检") { viewModel.selectedSection = .smartCare }
+                    .keyboardShortcut("1", modifiers: [.command])
+                Button("应用连根卸载") { viewModel.selectedSection = .uninstaller }
+                    .keyboardShortcut("2", modifiers: [.command])
+                Button("应用架构瘦身") { viewModel.selectedSection = .universalThinning }
+                    .keyboardShortcut("3", modifiers: [.command])
+                Button("日常垃圾清理") { viewModel.selectedSection = .systemJunk }
+                    .keyboardShortcut("4", modifiers: [.command])
+                Button("磁盘空间透视") { viewModel.selectedSection = .spaceLens }
+                    .keyboardShortcut("5", modifiers: [.command])
+                Button("大文件与重复去重") { viewModel.selectedSection = .largeAndDuplicates }
+                    .keyboardShortcut("6", modifiers: [.command])
+                Button("开发者缓存与项目瘦身") { viewModel.selectedSection = .developerCaches }
+                    .keyboardShortcut("7", modifiers: [.command])
+                Button("孤儿残留清理") { viewModel.selectedSection = .orphans }
+                    .keyboardShortcut("8", modifiers: [.command])
+
+                Divider()
+
+                Button("安全边界与忽略白名单") { viewModel.selectedSection = .safetyAudit }
+                    .keyboardShortcut("9", modifiers: [.command])
+                Button("清理审计日志") { viewModel.selectedSection = .history }
+                    .keyboardShortcut("0", modifiers: [.command])
+            }
+        }
 
         MenuBarExtra {
             MenuBarContentView(viewModel: viewModel, loginItemManager: loginItemManager)
