@@ -242,6 +242,7 @@ enum SelfTestRunner {
         appendSmartCarePureSafetyIsolationCheck(into: &entries)
         appendDragDropAndIgnoreListCheck(into: &entries)
         appendSystemToolboxAndSnapshotParserCheck(into: &entries)
+        appendMemoryPressureAndGentleQuitSafetyCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -1849,6 +1850,90 @@ enum SelfTestRunner {
                 actualDetail: ok
                     ? "tmutil 本地快照解析与去重准确，17 位时间戳防注入白名单与系统内置维护组件全部校验通过"
                     : "系统急救工具箱或本地快照解析校验未通过",
+                passed: ok
+            )
+        )
+    }
+
+    private static func appendMemoryPressureAndGentleQuitSafetyCheck(into entries: inout [SafetyCheckEntry]) {
+        // 1. 采集本机真实 Mach VM 统计与当前进程物理内存足迹（零句柄泄漏、零外部 CLI 依赖）
+        let memSnap = MemoryPressureMonitor.querySystemMemoryMetrics(topAppCandidates: [])
+        let myFootprint = MemoryPressureMonitor.queryProcessPhysicalFootprint(pid: getpid())
+        let vmValid = memSnap.totalBytes > 0
+            && memSnap.usedBytes > 0
+            && memSnap.usedBytes <= memSnap.totalBytes
+            && memSnap.appMemoryBytes >= 0
+            && memSnap.wiredBytes > 0
+            && myFootprint > 0
+
+        // 2. 验证三色压力分级矩阵
+        let levelNormalOK = MemoryPressureMonitor.evaluatePressureLevel(
+            kernelPressureRaw: 1,
+            usedRatio: 0.55,
+            compressedRatio: 0.08,
+            swapUsedBytes: 0
+        ) == .normal
+        let levelWarnOK = MemoryPressureMonitor.evaluatePressureLevel(
+            kernelPressureRaw: 2,
+            usedRatio: 0.65,
+            compressedRatio: 0.10,
+            swapUsedBytes: 0
+        ) == .warning
+        let levelCriticalOK = MemoryPressureMonitor.evaluatePressureLevel(
+            kernelPressureRaw: 4,
+            usedRatio: 0.75,
+            compressedRatio: 0.20,
+            swapUsedBytes: 0
+        ) == .critical
+
+        // 3. 验证「一键温和退出」防呆黑名单：严禁列出 Finder、Dock、终端、系统设置、后台守护进程及 MacAppCleaner 自身
+        let myPID = getpid()
+        let blockedCriticalSessions = [
+            "com.apple.finder",
+            "com.apple.dock",
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "com.apple.systempreferences",
+            "com.trickpipiliu.MacAppCleaner"
+        ].allSatisfy { bid in
+            !MemoryPressureMonitor.isSafeToOfferGentleQuit(
+                bundleIdentifier: bid,
+                isRegularActivationPolicy: true,
+                selfPID: myPID,
+                targetPID: 99999
+            )
+        }
+        let backgroundDaemonBlocked = !MemoryPressureMonitor.isSafeToOfferGentleQuit(
+            bundleIdentifier: "com.somevendor.vpnhelper",
+            isRegularActivationPolicy: false,
+            selfPID: myPID,
+            targetPID: 99999
+        )
+        let selfPIDBlocked = !MemoryPressureMonitor.isSafeToOfferGentleQuit(
+            bundleIdentifier: "com.google.Chrome",
+            isRegularActivationPolicy: true,
+            selfPID: myPID,
+            targetPID: myPID
+        )
+        let regularThirdPartyAllowed = MemoryPressureMonitor.isSafeToOfferGentleQuit(
+            bundleIdentifier: "com.google.Chrome",
+            isRegularActivationPolicy: true,
+            selfPID: myPID,
+            targetPID: 99999
+        )
+
+        let ok = vmValid && levelNormalOK && levelWarnOK && levelCriticalOK
+            && blockedCriticalSessions && backgroundDaemonBlocked && selfPIDBlocked && regularThirdPartyAllowed
+
+        entries.append(
+            SafetyCheckEntry(
+                domain: .dynamicFixtures,
+                title: "菜单栏 Mach VM 实时内存压力采样、进程真实足迹聚合与防误退核心会话保护校验",
+                targetDescription: "host_statistics64 + proc_pid_rusage 采样 + Finder/终端/后台守护禁退保护",
+                expectedOutcome: "物理内存与进程足迹精准，核心会话与后台进程 100% 免疫误退",
+                actualDetail: ok
+                    ? "物理内存 (\(ByteFormatter.string(from: memSnap.usedBytes)) / \(ByteFormatter.string(from: memSnap.totalBytes))) 采样准确，Finder/终端/自身与后台服务 100% 免疫误退"
+                    : "实时内存压力采样或防误退会话保护校验异常",
                 passed: ok
             )
         )

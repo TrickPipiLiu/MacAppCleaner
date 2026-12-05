@@ -50,7 +50,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .orphans: return "清理已删软件遗留垃圾"
         case .systemToolbox: return "释放本地快照 · 无损急救修复"
         case .daemonsAndReceipts: return "LaunchDaemons 与 .pkg"
-        case .trashMonitor: return "菜单栏容量盘 · 低空间预警 · 自启"
+        case .trashMonitor: return "菜单栏容量与内存盘 · 自启守护"
         case .safetyAudit: return "双向白名单与越界干跑测试"
         case .history: return "全部移入废纸篓可回溯"
         }
@@ -291,6 +291,7 @@ final class AppViewModel: ObservableObject {
 
     let trashWatcher = TrashWatcher()
     let diskMonitor = DiskSpaceMonitor()
+    let memoryMonitor = MemoryPressureMonitor()
 
     init() {
         Self.shared = self
@@ -2302,6 +2303,7 @@ final class AppViewModel: ObservableObject {
                 await runSystemServicesScan()
             case .trashMonitor:
                 diskMonitor.refreshAsync()
+                memoryMonitor.refreshAsync(includeTopProcesses: true)
             case .safetyAudit:
                 await runSafetySelfAudit()
             case .history:

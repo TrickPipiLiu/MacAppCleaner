@@ -5,12 +5,14 @@ struct TrashWatcherView: View {
     @ObservedObject var loginItemManager: LoginItemManager
     @ObservedObject private var watcher: TrashWatcher
     @ObservedObject private var diskMonitor: DiskSpaceMonitor
+    @ObservedObject private var memoryMonitor: MemoryPressureMonitor
 
     init(viewModel: AppViewModel, loginItemManager: LoginItemManager) {
         self.viewModel = viewModel
         self.loginItemManager = loginItemManager
         self.watcher = viewModel.trashWatcher
         self.diskMonitor = viewModel.diskMonitor
+        self.memoryMonitor = viewModel.memoryMonitor
     }
 
     var body: some View {
@@ -162,10 +164,17 @@ struct TrashWatcherView: View {
 
                             Spacer()
 
-                            Toggle("在右上角菜单栏图标旁直接显示剩余容量", isOn: $diskMonitor.showAvailableInMenuBar)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(AppTheme.textPrimary)
-                                .tint(AppTheme.brand)
+                            HStack(spacing: 16) {
+                                Toggle("菜单栏显示磁盘容量", isOn: $diskMonitor.showAvailableInMenuBar)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                    .tint(AppTheme.brand)
+
+                                Toggle("菜单栏并排显示内存 %", isOn: $memoryMonitor.showMemoryPercentInMenuBar)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                    .tint(AppTheme.brand)
+                            }
                         }
                     }
                     .elevatedCard(padding: 18, cornerRadius: 14)

@@ -404,7 +404,11 @@ struct MacAppCleanerApp: App {
         MenuBarExtra {
             MenuBarContentView(viewModel: viewModel, loginItemManager: loginItemManager)
         } label: {
-            MenuBarStatusLabelView(watcher: viewModel.trashWatcher, diskMonitor: viewModel.diskMonitor)
+            MenuBarStatusLabelView(
+                watcher: viewModel.trashWatcher,
+                diskMonitor: viewModel.diskMonitor,
+                memoryMonitor: viewModel.memoryMonitor
+            )
         }
         .menuBarExtraStyle(.window)
     }
