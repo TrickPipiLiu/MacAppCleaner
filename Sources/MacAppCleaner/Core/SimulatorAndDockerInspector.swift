@@ -142,13 +142,30 @@ enum SimulatorAndDockerInspector {
         return "\(displayOS) \(ver)"
     }
 
+    /// 仅定位真实存在的 Xcode simctl 二进制（严禁在未装 Xcode 的普通用户电脑上触发 /usr/bin/xcrun 命令行工具安装弹窗！）
+    static func resolveXcodeSimctlBinaryPath() -> String? {
+        let fm = FileManager.default
+        var candidates: [String] = []
+        if let devDir = ProcessInfo.processInfo.environment["DEVELOPER_DIR"], !devDir.isEmpty {
+            candidates.append("\(devDir)/usr/bin/simctl")
+        }
+        candidates.append(contentsOf: [
+            "/Applications/Xcode.app/Contents/Developer/usr/bin/simctl",
+            "/Applications/Xcode-beta.app/Contents/Developer/usr/bin/simctl"
+        ])
+        for path in candidates where fm.isExecutableFile(atPath: path) {
+            return path
+        }
+        return nil
+    }
+
     private static func querySimctlAvailability() -> (simctlAvailable: Bool, availabilityByUDID: [String: Bool]) {
-        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/xcrun") else {
+        guard let simctlBin = resolveXcodeSimctlBinaryPath() else {
             return (false, [:])
         }
         let outcome = runCommandWithTimeout(
-            executablePath: "/usr/bin/xcrun",
-            arguments: ["simctl", "list", "devices", "-j"],
+            executablePath: simctlBin,
+            arguments: ["list", "devices", "-j"],
             timeoutSeconds: 3.0
         )
         guard outcome.succeeded,
@@ -171,13 +188,16 @@ enum SimulatorAndDockerInspector {
     }
 
     static func deleteUnavailableSimulatorsViaCLI() -> (succeeded: Bool, message: String) {
+        guard let simctlBin = resolveXcodeSimctlBinaryPath() else {
+            return (false, "当前未安装完整 Xcode simctl 组件，可直接勾选列表中的闲置模拟器移入废纸篓。")
+        }
         let res = runCommandWithTimeout(
-            executablePath: "/usr/bin/xcrun",
-            arguments: ["simctl", "delete", "unavailable"],
+            executablePath: simctlBin,
+            arguments: ["delete", "unavailable"],
             timeoutSeconds: 15.0
         )
         if res.succeeded {
-            return (true, "已通过 xcrun simctl 清理所有不可用旧系统模拟器实例。")
+            return (true, "已通过 Xcode simctl 清理所有不可用旧系统模拟器实例。")
         } else {
             let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return (false, err.isEmpty ? "当前未安装完整 Xcode simctl 组件，可直接勾选列表中的闲置模拟器移入废纸篓。" : err)
@@ -185,9 +205,12 @@ enum SimulatorAndDockerInspector {
     }
 
     static func eraseSimulatorDeviceViaCLI(udid: String) -> (succeeded: Bool, message: String) {
+        guard let simctlBin = resolveXcodeSimctlBinaryPath() else {
+            return (false, "当前未安装完整 Xcode 工具链，无法执行 simctl erase。")
+        }
         let res = runCommandWithTimeout(
-            executablePath: "/usr/bin/xcrun",
-            arguments: ["simctl", "erase", udid],
+            executablePath: simctlBin,
+            arguments: ["erase", udid],
             timeoutSeconds: 15.0
         )
         if res.succeeded {
@@ -354,6 +377,11 @@ enum SimulatorAndDockerInspector {
         process.standardOutput = outPipe
         process.standardError = errPipe
 
+        let doneSemaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            doneSemaphore.signal()
+        }
+
         do {
             try process.run()
         } catch {
@@ -376,19 +404,18 @@ enum SimulatorAndDockerInspector {
             ioGroup.leave()
         }
 
-        let exitedGroup = DispatchGroup()
-        exitedGroup.enter()
-        process.terminationHandler = { _ in
-            exitedGroup.leave()
-        }
-
-        let deadline = DispatchTime.now() + timeoutSeconds
-        if exitedGroup.wait(timeout: deadline) == .timedOut {
+        let deadline = DispatchTime.now() + max(0.5, timeoutSeconds)
+        if doneSemaphore.wait(timeout: deadline) == .timedOut {
             process.terminate()
+            if doneSemaphore.wait(timeout: .now() + 0.5) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                _ = doneSemaphore.wait(timeout: .now() + 0.5)
+            }
+            _ = ioGroup.wait(timeout: .now() + 1.0)
             return (false, "", "命令响应超时")
         }
 
-        _ = ioGroup.wait(timeout: .now() + 1.0)
+        _ = ioGroup.wait(timeout: .now() + 1.5)
         let outStr = String(data: outData, encoding: .utf8) ?? ""
         let errStr = String(data: errData, encoding: .utf8) ?? ""
         return (process.terminationStatus == 0, outStr, errStr)

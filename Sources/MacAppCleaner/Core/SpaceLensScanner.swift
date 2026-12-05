@@ -96,7 +96,9 @@ enum SpaceLensScanner {
         "app", "framework", "xcframework", "bundle", "plugin", "kext",
         "systemextension", "appex", "photoslibrary", "imovielibrary",
         "fcpbundle", "logicx", "band", "xcodeproj", "xcworkspace",
-        "playground", "scnp", "rtfd", "pages", "numbers", "keynote"
+        "playground", "scnp", "rtfd", "pages", "numbers", "keynote",
+        "pvm", "utm", "vmwarevm", "parallels", "vbox", "sparsebundle",
+        "agilekeychain", "opvault"
     ]
 
     /// 校验用户手动选择的自定义透视根目录（拦截 `/`、`/System`、`/dev` 等虚拟或系统根挂载点）
@@ -243,6 +245,10 @@ enum SpaceLensScanner {
         let lowerComponents = Set(node.url.pathComponents.map { $0.lowercased() })
         if !lowerComponents.isDisjoint(with: [".git", ".svn"]) {
             return .locked(reason: "Git / SVN 版本控制库内部对象禁止单文件删除")
+        }
+
+        if SafetyGuard.protectedVaultExtensions.contains(node.url.pathExtension.lowercased()) {
+            return .locked(reason: "密码保险箱与钥匙串文件受硬性保护，禁止在空间透视中清理")
         }
 
         guard let vals = try? node.url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]),

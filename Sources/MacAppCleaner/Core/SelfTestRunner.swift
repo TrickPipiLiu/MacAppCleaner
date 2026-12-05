@@ -244,6 +244,7 @@ enum SelfTestRunner {
         appendSystemToolboxAndSnapshotParserCheck(into: &entries)
         appendMemoryPressureAndGentleQuitSafetyCheck(into: &entries)
         appendReviewHardeningRegressionCheck(into: &entries)
+        appendSecondReviewHardeningCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -2020,6 +2021,90 @@ enum SelfTestRunner {
                 SafetyCheckEntry(
                     domain: .dynamicFixtures,
                     title: "全面审查加固回归夹具测试",
+                    targetDescription: fakeHome.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
+    }
+
+    private static func appendSecondReviewHardeningCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let fakeHome = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-review2-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        do {
+            let canonicalHome = fakeHome.resolvingSymlinksInPath().path
+            let downloads = fakeHome.appendingPathComponent("Downloads")
+            let utmDiskDir = downloads.appendingPathComponent("Win11.utm/Data")
+            try fm.createDirectory(at: utmDiskDir, withIntermediateDirectories: true)
+
+            // 1. 废纸篓升级覆盖保护：/Applications 存在同 BundleID 应用时必须判定为升级替换，防止手动扫描误删在用配置
+            let dummyIcon = NSImage(size: NSSize(width: 16, height: 16))
+            let installedWeChat = InstalledApp(
+                id: "/Applications/WeChat.app",
+                name: "WeChat",
+                localizedName: "微信",
+                bundleIdentifier: "com.tencent.xinWeChat",
+                version: "4.0",
+                executableName: "WeChat",
+                bundleURL: URL(fileURLWithPath: "/Applications/WeChat.app"),
+                bundleSizeBytes: 100,
+                lastModified: nil,
+                teamIdentifier: nil,
+                signingAuthority: nil,
+                isAppleProtected: false,
+                isInTrash: false,
+                icon: dummyIcon
+            )
+            let upgradeDetectedOK = TrashWatcher.isUpgradeReplacement(trashedBundleID: "COM.TENCENT.XINWECHAT", installedApps: [installedWeChat])
+                && !TrashWatcher.isUpgradeReplacement(trashedBundleID: "com.deleted.oldapp", installedApps: [installedWeChat])
+
+            // 2. 空间透视密码保险箱拦截 (.kdbx / .1pux) + 虚拟机包 (.utm) 原子锁定不被穿透
+            let kdbxURL = downloads.appendingPathComponent("MasterVault.kdbx")
+            try Data(repeating: 0xAA, count: 8192).write(to: kdbxURL)
+            try Data(repeating: 0xBB, count: 32768).write(to: utmDiskDir.appendingPathComponent("disk.qcow2"))
+
+            let kdbxNode = SpaceLensNode(
+                id: kdbxURL.standardizedFileURL.path,
+                url: kdbxURL,
+                name: "MasterVault.kdbx",
+                sizeBytes: 8192,
+                kind: .file,
+                directItemCount: 0,
+                children: [],
+                isChildrenLoaded: true
+            )
+            let spaceLensVaultBlocked = !SpaceLensScanner.trashEligibility(for: kdbxNode, homeDir: canonicalHome).canTrash
+            let lensTree = SpaceLensScanner.scanDirectory(at: downloads, maxTreeDepth: 4)
+            let utmNode = lensTree?.children.first(where: { $0.name == "Win11.utm" })
+            let utmOpaquePackageOK = (utmNode?.kind == .package) && (utmNode?.isNavigableDirectory == false)
+
+            // 3. Xcode simctl 探测绝不回退到系统桩 /usr/bin/xcrun（避免普通用户弹出开发者工具安装框）
+            let simctlBin = SimulatorAndDockerInspector.resolveXcodeSimctlBinaryPath()
+            let noXcrunStubOK = (simctlBin == nil) || !(simctlBin!.hasPrefix("/usr/bin/xcrun"))
+
+            let ok = upgradeDetectedOK && spaceLensVaultBlocked && utmOpaquePackageOK && noXcrunStubOK
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "二轮深度审查加固：废纸篓升级保护、空间透视密码库/虚拟机锁定与零 xcrun 弹窗校验",
+                    targetDescription: "TrashWatcher 升级豁免 + SpaceLens .kdbx/.utm 防护 + 真实 simctl 路径校验",
+                    expectedOutcome: "升级旧包不误清、密码库与虚拟机包锁定、不触发命令行工具弹窗",
+                    actualDetail: ok
+                        ? "废纸篓升级替换保护、空间透视密码库硬拦截、.utm 原子包隔离与零 xcrun 桩调用全部通过"
+                        : "二轮深度审查回归断言存在未通过项",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "二轮深度审查回归夹具测试",
                     targetDescription: fakeHome.path,
                     expectedOutcome: "正常运行",
                     actualDetail: "夹具异常：\(error.localizedDescription)",

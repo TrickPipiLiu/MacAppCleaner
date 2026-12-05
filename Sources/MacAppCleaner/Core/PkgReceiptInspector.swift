@@ -193,25 +193,15 @@ enum PkgReceiptInspector {
         }
         bomCacheLock.unlock()
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/lsbom")
-        process.arguments = ["-pf", bomPath]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-
-        do {
-            try process.run()
-        } catch {
+        let res = SystemMaintenanceService.runProcess(
+            executable: "/usr/bin/lsbom",
+            arguments: ["-pf", bomPath],
+            timeoutSeconds: 10.0
+        )
+        guard !res.timedOut, res.exitCode == 0 else {
             return CachedBomPayload(modDate: currentMod, appBundleLowerNames: [], safeAuxiliaryURLs: [])
         }
-
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0,
-              let output = String(data: data, encoding: .utf8) else {
-            return CachedBomPayload(modDate: currentMod, appBundleLowerNames: [], safeAuxiliaryURLs: [])
-        }
+        let output = res.stdout
 
         let prefix = receipt.installPrefixPath == "/" ? "" : receipt.installPrefixPath
         var appBundlesLower = Set<String>()

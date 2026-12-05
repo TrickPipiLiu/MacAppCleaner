@@ -9,11 +9,11 @@ enum PermissionManager {
         let fm = FileManager.default
         let home = NSHomeDirectory()
 
-        // 探测受 TCC 保护的典型目录读取权限
+        // 探测真正受 TCC 完全磁盘访问权限保护的目录（移除无 TCC 拦截的 ~/Library/Containers 顶层目录以防误报已授权）
         let probeDirectories = [
             "\(home)/Library/Safari",
-            "\(home)/Library/Containers",
-            "\(home)/Library/Mail"
+            "\(home)/Library/Mail",
+            "\(home)/Library/Messages"
         ]
 
         for path in probeDirectories where fm.fileExists(atPath: path) {
@@ -28,8 +28,11 @@ enum PermissionManager {
             }
         }
 
-        // 兜底检查系统 TCC 数据库可读性
-        if fm.isReadableFile(atPath: "/Library/Application Support/com.apple.TCC/TCC.db") {
+        // 兜底检查系统或用户 TCC 数据库可读性
+        for tccPath in [
+            "/Library/Application Support/com.apple.TCC/TCC.db",
+            "\(home)/Library/Application Support/com.apple.TCC/TCC.db"
+        ] where fm.isReadableFile(atPath: tccPath) {
             return true
         }
         return false

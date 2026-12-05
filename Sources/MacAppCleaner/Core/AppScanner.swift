@@ -352,27 +352,16 @@ enum AppScanner {
     }
 
     private static func spotlightIndexedAppBundles() -> [URL] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-        process.arguments = ["kMDItemContentTypeTree == 'com.apple.application-bundle'"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-
-        do {
-            try process.run()
-        } catch {
+        let res = SystemMaintenanceService.runProcess(
+            executable: "/usr/bin/mdfind",
+            arguments: ["kMDItemContentTypeTree == 'com.apple.application-bundle'"],
+            timeoutSeconds: 8.0
+        )
+        guard !res.timedOut, res.exitCode == 0, !res.stdout.isEmpty else {
             return []
         }
 
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0,
-              let text = String(data: data, encoding: .utf8) else {
-            return []
-        }
-
-        return text
+        return res.stdout
             .split(whereSeparator: \.isNewline)
             .map { URL(fileURLWithPath: String($0)) }
             .filter { $0.pathExtension.lowercased() == "app" && !$0.path.contains(".app/Contents/") }

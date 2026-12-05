@@ -75,7 +75,14 @@ final class TrashWatcher: ObservableObject {
         isMonitoring = false
     }
 
-    /// 手动扫描当前废纸篓里所有现存的 .app 并检查是否仍有未清残留
+    /// 判断废纸篓里的应用是否属于软件升级覆盖（/Applications 仍存在同 BundleID 的新版本，严禁误删在用软件配置）
+    nonisolated static func isUpgradeReplacement(trashedBundleID: String, installedApps: [InstalledApp]) -> Bool {
+        let lower = trashedBundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        return installedApps.contains { $0.bundleIdentifier.lowercased() == lower }
+    }
+
+    /// 手动扫描当前废纸篓里所有现存的 .app 并检查是否仍有未清残留（内置升级覆盖保护，跳过仍在 /Applications 安装的同名应用）
     func scanExistingAppsInTrashNow() async -> [TrashAppDetectionEvent] {
         let paths = Array(currentAppBundlePathsInTrash()).sorted()
         let events = await Task.detached(priority: .userInitiated) { () -> [TrashAppDetectionEvent] in
@@ -85,6 +92,9 @@ final class TrashWatcher: ObservableObject {
                 let url = URL(fileURLWithPath: path)
                 guard let app = AppScanner.inspectSingleAppBundle(at: url, isInTrash: true),
                       !app.isAppleProtected else {
+                    continue
+                }
+                if Self.isUpgradeReplacement(trashedBundleID: app.bundleIdentifier, installedApps: installed) {
                     continue
                 }
                 let leftovers = LeftoverScanner.scanLeftovers(
@@ -148,8 +158,7 @@ final class TrashWatcher: ObservableObject {
                 }
                 let installed = AppScanner.scanInstalledApps()
                 // 升级替换保护：若同名同 BundleID 的新版本刚在 /Applications 覆盖安装，不提醒删配置
-                if !app.bundleIdentifier.isEmpty,
-                   installed.contains(where: { $0.bundleIdentifier.lowercased() == app.bundleIdentifier.lowercased() }) {
+                if Self.isUpgradeReplacement(trashedBundleID: app.bundleIdentifier, installedApps: installed) {
                     return nil
                 }
                 let leftovers = LeftoverScanner.scanLeftovers(

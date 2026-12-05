@@ -67,8 +67,8 @@
 ### 7. 菜单栏实时磁盘容量 + 内存压力与 Top 3 内存大户速控
 - 右上角菜单栏实时展示 APFS 可用容量（支持低空间 6 小时防骚扰通知预警）与物理内存分段压力条，自动聚合多进程前台应用（如 Chrome / Cursor 及其全部 Helper 子进程）真实物理内存足迹，支持 **一键温和退出 Top 3 内存大户**（仅发标准退出信号，未保存文档自动提示保存，且 100% 免疫误退 Finder/终端/系统设置）。
 
-### 8. 个人永久忽略白名单 + 审计日志「一键放回原处」+ 79 项安全自检
-- 支持将不想清理的应用、缓存或孤儿存档加入 **永久忽略白名单**；所有清理记录均支持在「清理审计日志」中单条或整批 **「放回原处」**（含防覆盖同名新文件保护）；内置 **79 项双向防越界自动化回归自检**。
+### 8. 个人永久忽略白名单 + 审计日志「一键放回原处」+ 80 项安全自检
+- 支持将不想清理的应用、缓存或孤儿存档加入 **永久忽略白名单**；所有清理记录均支持在「清理审计日志」中单条或整批 **「放回原处」**（含防覆盖同名新文件保护）；内置 **80 项双向防越界自动化回归自检**。
 
 ## 快捷键速查
 
@@ -89,7 +89,7 @@
 
 ## 命令行自检
 
-无需打开界面即可跑完整的 79 项安全边界与性能回归套件，适合接入 CI 或发布前校验：
+无需打开界面即可跑完整的 80 项安全边界与性能回归套件，适合接入 CI 或发布前校验：
 
 ```bash
 ./dist/MacAppCleaner.app/Contents/MacOS/MacAppCleaner --self-test
@@ -100,7 +100,7 @@
 环境要求：**macOS 14.0+**，已安装 Xcode 或 **Xcode Command Line Tools**（`xcode-select --install`）。
 
 ```bash
-# 1. 编译 Release 二进制、执行全部 79 项安全边界自检并生成 dist/MacAppCleaner.app
+# 1. 编译 Release 二进制、执行全部 80 项安全边界自检并生成 dist/MacAppCleaner.app
 ./scripts/build_app.sh
 
 # 2. 一键生成带小白图文指南 PDF 的 dist/MacAppCleaner.dmg 与免拦解压版 dist/MacAppCleaner.zip
@@ -111,7 +111,7 @@
 
 ### GitHub Actions 自动发版
 
-推送 `v*` 形式标签即可由 CI 自动编译、跑通 79 项安全自检、内置《首次打不开请点我（图文指南）.pdf》并上传 `MacAppCleaner.zip` 与 `MacAppCleaner.dmg` 到 GitHub Release：
+推送 `v*` 形式标签即可由 CI 自动编译、跑通 80 项安全自检、内置《首次打不开请点我（图文指南）.pdf》并上传 `MacAppCleaner.zip` 与 `MacAppCleaner.dmg` 到 GitHub Release：
 
 ```bash
 git tag v1.3.0
@@ -127,16 +127,16 @@ MacAppCleaner/
 │   └── Info.plist                 # 应用元数据、版本号与 Dock 拖放 .app 声明
 ├── Sources/MacAppCleaner/
 │   ├── MacAppCleanerApp.swift     # 应用生命周期、84pt 窗口事件引擎、菜单栏与全局快捷键
-│   ├── Core/                      # 安全守卫、POSIX fts 引擎、各模块并发扫描器与 79 项自检套件
+│   ├── Core/                      # 安全守卫、POSIX fts 引擎、各模块并发扫描器与 80 项自检套件
 │   ├── Models/                    # 数据模型与多维排序规则
 │   ├── ViewModels/                # 全局状态编排、预缓存排序与并发扫描调度
 │   └── Views/                     # Nordic Slate & Royal Indigo 设计系统与 13 大功能视图
 ├── scripts/
 │   ├── generate_icon.swift        # 基于 CoreGraphics / ImageIO 动态绘制生成 AppIcon.icns
 │   ├── generate_dmg_assets.swift  # 动态绘制 DMG Retina 引导背景与矢量《首次打不开请点我.pdf》
-│   ├── build_app.sh               # Release 编译 + 79 项安全自检 + 原子组装签名 .app
+│   ├── build_app.sh               # Release 编译 + 80 项安全自检 + 原子组装签名 .app
 │   └── build_dmg.sh               # 一键生成带图文指南的 .dmg 镜像与免拦解压版 .zip
-└── .github/workflows/ci.yml       # 构建 + 79 项自检 CI，打 tag 时自动发布小白友好版 Release
+└── .github/workflows/ci.yml       # 构建 + 80 项自检 CI，打 tag 时自动发布小白友好版 Release
 ```
 
 ## 常见问题
@@ -158,7 +158,7 @@ MacAppCleaner/
 欢迎提交 Issue 与 Pull Request：
 
 1. Fork 并创建特性分支（`git checkout -b feature/your-feature`）。
-2. 保证 `./scripts/build_app.sh` 通过（其中包含 79 项安全边界自检）。
+2. 保证 `./scripts/build_app.sh` 通过（其中包含 80 项安全边界自检）。
 3. 若改动了扫描或清理逻辑，请在 `SelfTestRunner` 自检套件中补充对应回归用例。
 
 ## 开源协议

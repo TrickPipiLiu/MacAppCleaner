@@ -193,6 +193,11 @@ enum SafetyGuard {
         return Set(paths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
     }
 
+    /// 本地密码保险箱与钥匙串数据库受保护后缀（全模块统一硬拦截，防误删密码库）
+    static let protectedVaultExtensions: Set<String> = [
+        "keychain", "keychain-db", "kdbx", "kdb", "opvault", "agilekeychain", "1pif", "1pux"
+    ]
+
     /// 绝对禁止强制退出的核心桌面与终端会话进程 Bundle ID
     static let protectedRunningProcessBundleIDs: Set<String> = [
         "com.apple.finder",
@@ -685,10 +690,7 @@ enum SafetyGuard {
         }
 
         // 3. 拦截本地密码保险箱与钥匙串数据库后缀（防止小白在大文件/重复文件或透视模块误删密码库！）
-        let protectedVaultExtensions: Set<String> = [
-            "keychain", "keychain-db", "kdbx", "kdb", "opvault", "agilekeychain", "1pif", "1pux"
-        ]
-        if protectedVaultExtensions.contains(url.pathExtension.lowercased()) {
+        if Self.protectedVaultExtensions.contains(url.pathExtension.lowercased()) {
             return "密码保险箱与钥匙串文件受硬性保护，禁止作为普通文件清理"
         }
 

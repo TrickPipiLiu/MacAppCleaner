@@ -351,9 +351,9 @@ enum CleanerService {
                 shellLines.append("/bin/mkdir -p -- \(shellEscape(parentStd))")
                 if isUniversalSwap && fm.fileExists(atPath: dstStd) {
                     let tempDiscard = "\(trashRootDir)/.thinned-replaced-\(discardStamp)-\(idx).app"
-                    shellLines.append("/bin/mv -f -- \(shellEscape(dstStd)) \(shellEscape(tempDiscard))")
-                    shellLines.append("/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd))")
-                    shellLines.append("/bin/rm -rf -- \(shellEscape(tempDiscard)) >/dev/null 2>&1 || true")
+                    shellLines.append(
+                        "/bin/mv -f -- \(shellEscape(dstStd)) \(shellEscape(tempDiscard)) && ((/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd)) && (/bin/rm -rf -- \(shellEscape(tempDiscard)) >/dev/null 2>&1 || true)) || (/bin/mv -f -- \(shellEscape(tempDiscard)) \(shellEscape(dstStd)) >/dev/null 2>&1; false))"
+                    )
                 } else {
                     shellLines.append("/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd))")
                 }
