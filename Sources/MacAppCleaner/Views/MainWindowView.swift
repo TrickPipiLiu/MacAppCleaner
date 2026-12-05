@@ -11,7 +11,7 @@ struct MainWindowView: View {
     ]
 
     private let guardianSections: [SidebarSection] = [
-        .daemonsAndReceipts, .trashMonitor, .safetyAudit, .history
+        .systemToolbox, .daemonsAndReceipts, .trashMonitor, .safetyAudit, .history
     ]
 
     var body: some View {
@@ -130,6 +130,8 @@ struct MainWindowView: View {
                         DevCacheCleanerView(viewModel: viewModel)
                     case .orphans:
                         OrphanCleanerView(viewModel: viewModel)
+                    case .systemToolbox:
+                        SystemToolboxView(viewModel: viewModel)
                     case .daemonsAndReceipts:
                         DaemonAndReceiptView(viewModel: viewModel)
                     case .trashMonitor:

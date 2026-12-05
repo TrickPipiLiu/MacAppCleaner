@@ -12,6 +12,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case largeAndDuplicates = "大文件与重复去重"
     case developerCaches = "开发者缓存与项目瘦身"
     case orphans = "孤儿残留清理"
+    case systemToolbox = "实用急救工具箱"
     case daemonsAndReceipts = "后台服务与收据"
     case trashMonitor = "废纸篓监听与自启"
     case safetyAudit = "安全边界自检"
@@ -29,6 +30,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .largeAndDuplicates: return "doc.on.doc.fill"
         case .developerCaches: return "wrench.and.screwdriver.fill"
         case .orphans: return "sparkles.rectangle.stack.fill"
+        case .systemToolbox: return "cross.case.fill"
         case .daemonsAndReceipts: return "gearshape.2.fill"
         case .trashMonitor: return "trash.circle.fill"
         case .safetyAudit: return "checkmark.shield.fill"
@@ -46,6 +48,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .largeAndDuplicates: return "冷门大文件 · SHA-256 精确去重"
         case .developerCaches: return "包缓存 · 工程 · AI 插件与大模型"
         case .orphans: return "清理已删软件遗留垃圾"
+        case .systemToolbox: return "释放本地快照 · 无损急救修复"
         case .daemonsAndReceipts: return "LaunchDaemons 与 .pkg"
         case .trashMonitor: return "菜单栏容量盘 · 低空间预警 · 自启"
         case .safetyAudit: return "双向白名单与越界干跑测试"
@@ -273,6 +276,18 @@ final class AppViewModel: ObservableObject {
     @Published var isScanningAIModels: Bool = false
     @Published var hasScannedAIModelsOnce: Bool = false
     @Published var showAIModelsTrashConfirm: Bool = false
+
+    // 模块 8：macOS 实用急救工具箱与 Time Machine 本地隐形快照释放
+    @Published var localTMSnapshots: [LocalTimeMachineSnapshot] = []
+    @Published var isScanningTMSnapshots: Bool = false
+    @Published var hasScannedTMSnapshotsOnce: Bool = false
+    @Published var isRunningTMSnapshotCleanup: Bool = false
+    @Published var showDeleteTMSnapshotsConfirm: Bool = false
+    @Published var showAutoThinTMSnapshotsConfirm: Bool = false
+    @Published var runningToolboxAction: SystemMaintenanceActionKind? = nil
+    @Published var pendingToolboxAction: SystemMaintenanceActionKind? = nil
+    @Published var showToolboxActionConfirm: Bool = false
+    @Published var toolboxLastOutcomes: [SystemMaintenanceActionKind: SystemMaintenanceOutcome] = [:]
 
     let trashWatcher = TrashWatcher()
     let diskMonitor = DiskSpaceMonitor()
@@ -2280,6 +2295,9 @@ final class AppViewModel: ObservableObject {
                 }
             case .orphans:
                 await runOrphanScan()
+            case .systemToolbox:
+                await scanLocalTimeMachineSnapshots()
+                diskMonitor.refreshAsync()
             case .daemonsAndReceipts:
                 await runSystemServicesScan()
             case .trashMonitor:
@@ -2416,6 +2434,108 @@ final class AppViewModel: ObservableObject {
             }
         }
         smartCareReport = rep
+    }
+
+    // MARK: - 模块 8：macOS 实用急救工具箱与本地快照释放控制流
+
+    func scanLocalTimeMachineSnapshots() async {
+        guard !isScanningTMSnapshots else { return }
+        isScanningTMSnapshots = true
+        let snapshots = await Task.detached(priority: .userInitiated) {
+            SystemMaintenanceService.listLocalSnapshots()
+        }.value
+        localTMSnapshots = snapshots
+        hasScannedTMSnapshotsOnce = true
+        isScanningTMSnapshots = false
+        diskMonitor.refreshAsync()
+    }
+
+    func toggleTMSnapshotSelection(id: String) {
+        guard let idx = localTMSnapshots.firstIndex(where: { $0.id == id }) else { return }
+        localTMSnapshots[idx].isSelected.toggle()
+    }
+
+    func setAllTMSnapshotsSelection(_ selected: Bool) {
+        var updated = localTMSnapshots
+        for idx in updated.indices {
+            updated[idx].isSelected = selected
+        }
+        localTMSnapshots = updated
+    }
+
+    func executeDeleteSelectedTMSnapshots() async {
+        let stamps = localTMSnapshots.filter(\.isSelected).map(\.dateStamp)
+        guard !stamps.isEmpty, !isRunningTMSnapshotCleanup else { return }
+        isRunningTMSnapshotCleanup = true
+
+        let outcome = await Task.detached(priority: .userInitiated) {
+            SystemMaintenanceService.deleteLocalSnapshots(dateStamps: stamps, allowAdminPrompt: true)
+        }.value
+
+        isRunningTMSnapshotCleanup = false
+        statusBanner = StatusBanner(
+            isWarning: !outcome.succeeded,
+            title: outcome.succeeded ? "已完成本机临时快照释放" : "本地快照释放提示",
+            detail: outcome.summary
+        )
+        await scanLocalTimeMachineSnapshots()
+    }
+
+    func executeAutoThinTMSnapshots() async {
+        guard !isRunningTMSnapshotCleanup else { return }
+        isRunningTMSnapshotCleanup = true
+
+        let outcome = await Task.detached(priority: .userInitiated) {
+            SystemMaintenanceService.thinLocalSnapshotsAutomatically(allowAdminPrompt: true)
+        }.value
+
+        isRunningTMSnapshotCleanup = false
+        statusBanner = StatusBanner(
+            isWarning: !outcome.succeeded,
+            title: outcome.succeeded ? "已执行启动盘快照温和瘦身" : "快照瘦身提示",
+            detail: outcome.summary
+        )
+        await scanLocalTimeMachineSnapshots()
+    }
+
+    func triggerToolboxAction(_ kind: SystemMaintenanceActionKind) {
+        guard runningToolboxAction == nil else { return }
+        if kind.requiresGentleConfirmation {
+            pendingToolboxAction = kind
+            showToolboxActionConfirm = true
+        } else {
+            Task {
+                await performToolboxAction(kind)
+            }
+        }
+    }
+
+    func confirmPendingToolboxAction() async {
+        guard let kind = pendingToolboxAction else { return }
+        pendingToolboxAction = nil
+        await performToolboxAction(kind)
+    }
+
+    private func performToolboxAction(_ kind: SystemMaintenanceActionKind) async {
+        guard runningToolboxAction == nil else { return }
+        runningToolboxAction = kind
+
+        let outcome: SystemMaintenanceOutcome
+        if kind == .scrubSensitiveClipboard || kind == .gentleRestartDesktop {
+            outcome = SystemMaintenanceService.executeMaintenanceAction(kind)
+        } else {
+            outcome = await Task.detached(priority: .userInitiated) {
+                SystemMaintenanceService.executeMaintenanceAction(kind)
+            }.value
+        }
+
+        runningToolboxAction = nil
+        toolboxLastOutcomes[kind] = outcome
+        statusBanner = StatusBanner(
+            isWarning: !outcome.succeeded,
+            title: outcome.succeeded ? "已完成「\(kind.rawValue)」" : "执行提示：\(kind.rawValue)",
+            detail: outcome.summary
+        )
     }
 
     // MARK: - 通用结果横幅提示

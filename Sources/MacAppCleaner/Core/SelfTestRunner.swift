@@ -241,6 +241,7 @@ enum SelfTestRunner {
         appendNoviceAntiMisoperationCheck(into: &entries)
         appendSmartCarePureSafetyIsolationCheck(into: &entries)
         appendDragDropAndIgnoreListCheck(into: &entries)
+        appendSystemToolboxAndSnapshotParserCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -1810,5 +1811,46 @@ enum SelfTestRunner {
                 )
             )
         }
+    }
+
+    private static func appendSystemToolboxAndSnapshotParserCheck(into entries: inout [SafetyCheckEntry]) {
+        // 1. 验证 tmutil listlocalsnapshots 多格式输出解析、去重与从旧到新排序
+        let sampleOutput = """
+        Snapshots for disk /:
+        com.apple.TimeMachine.2026-12-04-143015.local (dataless)
+        com.apple.TimeMachine.2026-12-02-090000.local
+        com.apple.TimeMachine.2026-12-04-143015.local
+        com.apple.TimeMachine.invalid-injection;rm -rf /.local
+        unrelated line
+        """
+        let parsed = SystemMaintenanceService.parseTmutilSnapshotsOutput(sampleOutput)
+        let parserOK = parsed.count == 2
+            && parsed[0].dateStamp == "2026-12-02-090000"
+            && parsed[1].dateStamp == "2026-12-04-143015"
+            && parsed.allSatisfy { !$0.isSelected }
+
+        // 2. 验证 17 位时间戳严格字符白名单校验（阻断一切命令注入字符）
+        let validStampOK = SystemMaintenanceService.isValidSnapshotDateStamp("2026-12-04-143015")
+        let injectionBlocked = !SystemMaintenanceService.isValidSnapshotDateStamp("2026-12-04-143015;id")
+            && !SystemMaintenanceService.isValidSnapshotDateStamp("../2026-12-04-143")
+            && !SystemMaintenanceService.isValidSnapshotDateStamp("2026/12/04/143015")
+            && !SystemMaintenanceService.isValidSnapshotDateStamp("")
+
+        // 3. 验证系统内置原生维护组件全部存在且可执行（零依赖 Xcode 命令行工具）
+        let binariesOK = SystemMaintenanceService.verifyBuiltInBinariesPresent()
+
+        let ok = parserOK && validStampOK && injectionBlocked && binariesOK
+        entries.append(
+            SafetyCheckEntry(
+                domain: .dynamicFixtures,
+                title: "系统急救工具箱原生二进制完备性、tmutil 本地快照解析与时间戳防命令注入校验",
+                targetDescription: "tmutil 快照解析排序 + 17位日期戳严格白名单防注入 + 原生组件路径核验",
+                expectedOutcome: "合法快照精准解析且默认不勾选，异常字符 100% 阻断",
+                actualDetail: ok
+                    ? "tmutil 本地快照解析与去重准确，17 位时间戳防注入白名单与系统内置维护组件全部校验通过"
+                    : "系统急救工具箱或本地快照解析校验未通过",
+                passed: ok
+            )
+        )
     }
 }

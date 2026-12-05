@@ -392,6 +392,8 @@ struct MacAppCleanerApp: App {
 
                 Divider()
 
+                Button("实用急救工具箱") { viewModel.selectedSection = .systemToolbox }
+                    .keyboardShortcut("t", modifiers: [.command])
                 Button("安全边界与忽略白名单") { viewModel.selectedSection = .safetyAudit }
                     .keyboardShortcut("9", modifiers: [.command])
                 Button("清理审计日志") { viewModel.selectedSection = .history }
