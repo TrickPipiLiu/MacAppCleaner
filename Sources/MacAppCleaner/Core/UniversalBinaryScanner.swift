@@ -152,7 +152,7 @@ enum UniversalBinaryScanner {
         var singleArchCount = 0
         let lock = NSLock()
 
-        DispatchQueue.concurrentPerform(iterations: installedApps.count) { idx in
+        SystemResourceThrottle.parallelForEach(count: installedApps.count) { idx in
             let app = installedApps[idx]
             let result = inspectAppBundle(
                 app,

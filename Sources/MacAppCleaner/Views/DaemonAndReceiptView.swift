@@ -17,7 +17,7 @@ struct DaemonAndReceiptView: View {
                 icon: "gearshape.2.fill",
                 iconTone: .ocean,
                 title: "系统级后台服务与 .pkg 安装收据巡检",
-                subtitle: "集中检视第三方 LaunchDaemons、LaunchAgents、特权助手及收据，清理前自动执行 launchctl bootout 停服"
+                subtitle: "检视第三方自启服务与收据，清理前自动停服"
             ) {
                 HStack(spacing: 10) {
                     Button("一键勾选失效启动项") {
@@ -58,11 +58,12 @@ struct DaemonAndReceiptView: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .tint(AppTheme.sage)
+                    .fixedSize(horizontal: true, vertical: false)
 
                 ModernSearchField(
                     placeholder: "搜索服务 Label...",
                     text: $viewModel.serviceSearchQuery,
-                    width: 180
+                    width: 175
                 )
             }
             .padding(.horizontal, 24)

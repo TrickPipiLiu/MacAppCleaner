@@ -186,7 +186,7 @@ enum ProjectArtifactScanner {
         let slotsLock = NSLock()
 
         // 多核并行统计每个代码仓库的最新源码活动时间与各构建产物目录体积
-        DispatchQueue.concurrentPerform(iterations: projectEntries.count) { idx in
+        SystemResourceThrottle.parallelForEach(count: projectEntries.count) { idx in
             let (projectRootURL, artifactTuples) = projectEntries[idx]
             guard !ignoreManager.isIgnored(url: projectRootURL) else { return }
             let localFM = FileManager.default

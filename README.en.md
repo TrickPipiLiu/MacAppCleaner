@@ -114,7 +114,7 @@ Requires **macOS 14.0+** with Xcode or Xcode Command Line Tools (`xcode-select -
 Push a `v*` tag matching `CFBundleShortVersionString` in `Resources/Info.plist`:
 
 ```bash
-git tag v1.3.0
+git tag v1.4.0
 git push origin main --tags
 ```
 

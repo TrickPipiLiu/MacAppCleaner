@@ -29,7 +29,7 @@ struct CleanupHistoryView: View {
                 icon: "clock.arrow.circlepath",
                 iconTone: .accent,
                 title: "清理审计日志与一键原位还原",
-                subtitle: "完整记录每一次移入废纸篓的原路径与目标路径，支持单条或整批一键放回原处（防覆盖同名新文件）"
+                subtitle: "完整记录废纸篓回收台账，支持一键原位还原"
             ) {
                 HStack(spacing: 10) {
                     if !viewModel.historyRecords.isEmpty {

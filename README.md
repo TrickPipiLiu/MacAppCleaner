@@ -134,7 +134,7 @@
 推送 `v*` 形式标签即可由 CI 自动编译、跑通 80 项安全自检、内置《首次打不开请点我（图文指南）.pdf》并上传 `MacAppCleaner.zip` 与 `MacAppCleaner.dmg` 到 GitHub Release：
 
 ```bash
-git tag v1.3.0
+git tag v1.4.0
 git push origin main --tags
 ```
 

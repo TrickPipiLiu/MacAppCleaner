@@ -23,7 +23,7 @@ struct SmartCareView: View {
                 icon: "bolt.heart.fill",
                 iconTone: .emerald,
                 title: "一键安全体检",
-                subtitle: "并发巡检全盘 5 大纯安全缓存域 · 零触碰聊天记录、个人文稿与登录密码（全部移入废纸篓可一键还原）"
+                subtitle: "并发巡检 5 大纯安全缓存域 · 零风险可还原"
             ) {
                 HStack(spacing: 10) {
                     Button {
@@ -63,6 +63,11 @@ struct SmartCareView: View {
                     Text("已自动隔离保护微信/钉钉聊天记录、浏览器登录态、个人文稿及正在运行的软件")
                         .font(.system(size: 12))
                         .foregroundStyle(AppTheme.textSecondary)
+                    Button("停止扫描") {
+                        viewModel.cancelSmartCareScan()
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+                    .padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -307,10 +312,10 @@ struct SmartCareView: View {
             viewModel.systemJunkKindFilter = .crashAndDiagnosticLogs
             viewModel.selectedSection = .systemJunk
         case .devSafeCaches:
-            viewModel.devSubTab = .globalCaches
+            viewModel.devCleanerStore.devSubTab = .globalCaches
             viewModel.selectedSection = .developerCaches
         case .aiRedundantCaches:
-            viewModel.devSubTab = .aiEditorsAndModels
+            viewModel.devCleanerStore.devSubTab = .aiEditorsAndModels
             viewModel.selectedSection = .developerCaches
         case .orphanSafeRemnants:
             viewModel.selectedSection = .orphans
@@ -402,13 +407,14 @@ private struct SmartCareDeepToolCard: View {
     let subtitle: String
     let tint: Color
     let action: () -> Void
+    @StateObject private var hover = HoverStateBox()
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 11) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                        .fill(tint.opacity(0.12))
+                        .fill(tint.opacity(hover.isHovered ? 0.20 : 0.12))
                         .frame(width: 34, height: 34)
                     Image(systemName: icon)
                         .font(.system(size: 14, weight: .semibold))
@@ -418,7 +424,7 @@ private struct SmartCareDeepToolCard: View {
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(title)
                         .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(AppTheme.textPrimary)
+                        .foregroundStyle(hover.isHovered ? tint : AppTheme.textPrimary)
                         .lineLimit(1)
                     Text(subtitle)
                         .font(.system(size: 11))
@@ -431,8 +437,18 @@ private struct SmartCareDeepToolCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .elevatedCard(padding: 12, cornerRadius: 12)
+            .overlay {
+                if hover.isHovered {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(tint.opacity(0.38), lineWidth: 1.2)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: hover.isHovered)
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            if hover.isHovered != inside { hover.isHovered = inside }
+        }
     }
 }

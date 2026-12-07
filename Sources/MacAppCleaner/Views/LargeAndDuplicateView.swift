@@ -10,7 +10,7 @@ struct LargeAndDuplicateView: View {
                 icon: "doc.on.doc.fill",
                 iconTone: .ocean,
                 title: "大文件雷达与重复文件去重",
-                subtitle: "定位冷门大体积文件，并通过全量流式 SHA-256 字节级校验精准去重（强制每组至少保留 1 份原件）"
+                subtitle: "定位闲置大文件，SHA-256 精准去重并必留原件"
             ) {
                 SegmentedTabStrip(
                     items: LargeDuplicateSubTab.allCases,
@@ -92,9 +92,11 @@ struct LargeAndDuplicateView: View {
                         Text("大文件 \(viewModel.largeFileThreshold.label)")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(AppTheme.textPrimary)
+                            .lineLimit(1)
                     }
                 }
                 .buttonStyle(SubtleSecondaryButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
 
                 Button {
                     Task { await viewModel.runLargeAndDuplicatesScan() }
@@ -124,6 +126,11 @@ struct LargeAndDuplicateView: View {
                     Text("正在极速遍历常规文件并计算三级流式 SHA-256 精确指纹（自动跳过 .app/.photoslibrary/.git）...")
                         .font(.system(size: 12.5))
                         .foregroundStyle(AppTheme.textSecondary)
+                    Button("停止扫描") {
+                        viewModel.cancelLargeAndDuplicatesScan()
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+                    .padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if viewModel.largeDupScanRoots.isEmpty {
@@ -148,7 +155,8 @@ struct LargeAndDuplicateView: View {
         }
         .background(AppTheme.canvasBackground)
         .task {
-            if !viewModel.hasScannedLargeDupOnce && !viewModel.largeDupScanRoots.isEmpty {
+            // 仅在已具备完全磁盘访问权限时自动起扫，避免未授权时切入大文件/去重页触发系统连续目录权限弹窗
+            if viewModel.hasFullDiskAccess && !viewModel.hasScannedLargeDupOnce && !viewModel.largeDupScanRoots.isEmpty {
                 await viewModel.runLargeAndDuplicatesScan()
             }
         }
@@ -308,10 +316,36 @@ private struct LargeFilesSubView: View {
                                     .monospacedDigit()
                                     .foregroundStyle(AppTheme.textPrimary)
 
+                                QuickLookPreviewButton(path: item.path, tooltip: "快速预览该大文件")
+
                                 FinderRevealButton(path: item.path, tooltip: "在访达中定位该文件")
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 11)
+                            .contentShape(Rectangle())
+                            .contextMenu {
+                                Button {
+                                    QuickLookPreviewController.shared.preview(path: item.path)
+                                } label: {
+                                    Label("快速预览 (QuickLook)", systemImage: "eye")
+                                }
+                                Button {
+                                    PermissionManager.revealInFinder(path: item.path)
+                                } label: {
+                                    Label("在访达中显示", systemImage: "folder")
+                                }
+                                Button {
+                                    QuickLookPreviewController.copyPathToPasteboard(item.path)
+                                } label: {
+                                    Label("复制完整路径", systemImage: "doc.on.doc")
+                                }
+                                Divider()
+                                Button {
+                                    viewModel.toggleLargeFileSelection(id: item.id)
+                                } label: {
+                                    Label(item.isSelected ? "取消勾选" : "勾选待清理", systemImage: item.isSelected ? "minus.circle" : "checkmark.circle")
+                                }
+                            }
 
                             if idx < viewModel.filteredLargeFileItems.count - 1 {
                                 Rectangle()
@@ -375,31 +409,36 @@ private struct DuplicateFilesSubView: View {
                     Image(systemName: "lock.shield.fill")
                         .font(.system(size: 12.5))
                         .foregroundStyle(AppTheme.sage)
-                    Text("全文件 SHA-256 校验 · 硬性防呆保护：每组至少锁定保留 1 份原件，禁止把同一组副本全部删空")
+                        .fixedSize()
+                    Text("全文件 SHA-256 校验 · 每组强制保留 1 份原件，禁止全部删空")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(AppTheme.textSecondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
+                .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(0)
 
-                Spacer()
+                HStack(spacing: 8) {
+                    ModernSearchField(
+                        placeholder: "搜索重复文件名...",
+                        text: $viewModel.largeDupSearchQuery,
+                        width: 170
+                    )
 
-                ModernSearchField(
-                    placeholder: "搜索重复文件名...",
-                    text: $viewModel.largeDupSearchQuery,
-                    width: 170
-                )
+                    Button("智能勾选副本") {
+                        viewModel.autoSelectDuplicateExtrasKeepingOriginal()
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+                    .disabled(viewModel.duplicateGroups.isEmpty)
 
-                Button("智能勾选多余副本") {
-                    viewModel.autoSelectDuplicateExtrasKeepingOriginal()
+                    Button("取消全选") {
+                        viewModel.deselectAllDuplicates()
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+                    .disabled(selectedMembersCount == 0)
                 }
-                .buttonStyle(SubtleSecondaryButtonStyle())
-                .disabled(viewModel.duplicateGroups.isEmpty)
-
-                Button("取消全选") {
-                    viewModel.deselectAllDuplicates()
-                }
-                .buttonStyle(SubtleSecondaryButtonStyle())
-                .disabled(selectedMembersCount == 0)
+                .layoutPriority(2)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 10)
@@ -508,10 +547,38 @@ private struct DuplicateFilesSubView: View {
 
                                         Spacer()
 
+                                        QuickLookPreviewButton(path: member.path, tooltip: "快速预览该副本")
+
                                         FinderRevealButton(path: member.path, tooltip: "在访达中定位该副本")
                                     }
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 10)
+                                    .contentShape(Rectangle())
+                                    .contextMenu {
+                                        Button {
+                                            QuickLookPreviewController.shared.preview(path: member.path)
+                                        } label: {
+                                            Label("快速预览 (QuickLook)", systemImage: "eye")
+                                        }
+                                        Button {
+                                            PermissionManager.revealInFinder(path: member.path)
+                                        } label: {
+                                            Label("在访达中显示", systemImage: "folder")
+                                        }
+                                        Button {
+                                            QuickLookPreviewController.copyPathToPasteboard(member.path)
+                                        } label: {
+                                            Label("复制完整路径", systemImage: "doc.on.doc")
+                                        }
+                                        if !isLastRemainingKeep {
+                                            Divider()
+                                            Button {
+                                                viewModel.toggleDuplicateMemberSelection(groupID: group.id, memberID: member.id)
+                                            } label: {
+                                                Label(member.isSelected ? "取消勾选" : "勾选待清理", systemImage: member.isSelected ? "minus.circle" : "checkmark.circle")
+                                            }
+                                        }
+                                    }
 
                                     if idx < group.members.count - 1 {
                                         Rectangle()

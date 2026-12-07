@@ -475,16 +475,44 @@ enum SpaceLensScanner {
         }
     }
 
+    /// 未授予「完全磁盘访问权限」时会触发 macOS 连续 TCC 弹窗的受保护子目录集合
+    static func tccProtectedSubtreePaths(homeDir: String = NSHomeDirectory()) -> Set<String> {
+        let h = URL(fileURLWithPath: homeDir).standardizedFileURL.path
+        return [
+            "\(h)/Desktop",
+            "\(h)/Documents",
+            "\(h)/Downloads",
+            "\(h)/Pictures/Photos Library.photoslibrary",
+            "\(h)/Library/Mobile Documents",
+            "\(h)/Library/CloudStorage",
+            "\(h)/Library/Calendars",
+            "\(h)/Library/Reminders",
+            "\(h)/Library/Application Support/AddressBook",
+            "\(h)/Library/Application Support/MobileSync",
+            "\(h)/Library/Safari",
+            "\(h)/Library/Mail",
+            "\(h)/Library/Messages",
+            "\(h)/Library/Photos",
+            "\(h)/Library/Suggestions",
+            "\(h)/Library/Biome",
+            "\(h)/Library/PersonalizationPortrait",
+            "\(h)/Library/HomeKit",
+            "\(h)/Library/Accounts"
+        ]
+    }
+
     /// 极速扫描目标目录并生成多层可视化空间透视树（默认预构建 5 层深度，超出深度仍 100% 精确汇总字节且支持按需秒级下钻）
     static func scanDirectory(
         at rootURL: URL,
         maxTreeDepth: Int = 5,
+        skipTCCProtectedSubtrees: Bool = false,
         shouldCancel: (() -> Bool)? = nil,
         progressHandler: ((Int, Int64) -> Void)? = nil
     ) -> SpaceLensNode? {
         let stdURL = rootURL.standardizedFileURL
         let rootPath = stdURL.path
         guard !rootPath.isEmpty else { return nil }
+        let tccBlockedSet: Set<String> = skipTCCProtectedSubtrees ? tccProtectedSubtreePaths() : []
 
         var st = stat()
         guard lstat(rootPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
@@ -496,7 +524,8 @@ enum SpaceLensScanner {
             return fmName.isEmpty ? stdURL.lastPathComponent : fmName
         }()
 
-        return rootPath.withCString { cPath -> SpaceLensNode? in
+        return SystemResourceThrottle.withDiskIOThrottle {
+            rootPath.withCString { cPath -> SpaceLensNode? in
             guard let dupPath = strdup(cPath) else { return nil }
             defer { free(dupPath) }
 
@@ -568,6 +597,11 @@ enum SpaceLensScanner {
 
                     let fullPath = String(cString: fullPathPtr)
                     if fullPath == "/System/Volumes" || fullPath.hasPrefix("/System/Volumes/") {
+                        fts_set(fts, ent, FTS_SKIP)
+                        continue
+                    }
+                    if !tccBlockedSet.isEmpty && tccBlockedSet.contains(fullPath) {
+                        // 在 fts_read 打开目录句柄前直接跳过，彻底避免 macOS 连续弹出桌面/文稿/下载/日历等 TCC 权限验证框
                         fts_set(fts, ent, FTS_SKIP)
                         continue
                     }
@@ -673,6 +707,7 @@ enum SpaceLensScanner {
             popDownToLevel(1)
             progressHandler?(scannedFiles, scannedBytes)
             return stack.first?.finalizeNode()
+        }
         }
     }
 

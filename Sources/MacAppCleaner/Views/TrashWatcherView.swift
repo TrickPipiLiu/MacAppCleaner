@@ -6,6 +6,7 @@ struct TrashWatcherView: View {
     @ObservedObject private var watcher: TrashWatcher
     @ObservedObject private var diskMonitor: DiskSpaceMonitor
     @ObservedObject private var memoryMonitor: MemoryPressureMonitor
+    @ObservedObject private var cpuMonitor: CPUUsageMonitor
 
     init(viewModel: AppViewModel, loginItemManager: LoginItemManager) {
         self.viewModel = viewModel
@@ -13,6 +14,7 @@ struct TrashWatcherView: View {
         self.watcher = viewModel.trashWatcher
         self.diskMonitor = viewModel.diskMonitor
         self.memoryMonitor = viewModel.memoryMonitor
+        self.cpuMonitor = viewModel.cpuMonitor
     }
 
     var body: some View {
@@ -24,7 +26,7 @@ struct TrashWatcherView: View {
                 icon: watcher.isMonitoring ? "trash.circle.fill" : "trash.slash.circle.fill",
                 iconTone: watcher.isMonitoring ? .emerald : .slate,
                 title: "菜单栏容量仪表盘与废纸篓守护",
-                subtitle: "实时监控启动盘可用空间与低空间通知预警，拖入第三方 .app 到废纸篓自动提醒清残留"
+                subtitle: "实时监控磁盘空间与低空间预警，自动清残留"
             ) {
                 HStack(spacing: 12) {
                     Button {
@@ -66,6 +68,7 @@ struct TrashWatcherView: View {
                     ))
                     .toggleStyle(.switch)
                     .tint(AppTheme.brand)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
 
@@ -142,38 +145,87 @@ struct TrashWatcherView: View {
                             .fill(AppTheme.dividerLine)
                             .frame(height: 1)
 
-                        HStack(spacing: 20) {
-                            HStack(spacing: 10) {
-                                Image(systemName: "bell.badge.fill")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(diskMonitor.lowSpaceThreshold == .disabled ? AppTheme.textTertiary : AppTheme.brand)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 16) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "bell.badge.fill")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(diskMonitor.lowSpaceThreshold == .disabled ? AppTheme.textTertiary : AppTheme.brand)
 
-                                Text("低空间系统通知提醒阈值：")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(AppTheme.textPrimary)
+                                    Text("低空间提醒阈值：")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .fixedSize()
 
-                                Picker("", selection: $diskMonitor.lowSpaceThreshold) {
-                                    ForEach(LowSpaceThreshold.allCases) { option in
-                                        Text(option.label).tag(option)
+                                    Picker("", selection: $diskMonitor.lowSpaceThreshold) {
+                                        ForEach(LowSpaceThreshold.allCases) { option in
+                                            Text(option.label).tag(option)
+                                        }
                                     }
+                                    .labelsHidden()
+                                    .pickerStyle(.menu)
+                                    .frame(width: 155)
                                 }
-                                .labelsHidden()
-                                .pickerStyle(.menu)
-                                .frame(width: 165)
+
+                                Spacer(minLength: 8)
+
+                                HStack(spacing: 12) {
+                                    Toggle("磁盘容量", isOn: $diskMonitor.showAvailableInMenuBar)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .tint(AppTheme.brand)
+                                        .fixedSize()
+
+                                    Toggle("内存 %", isOn: $memoryMonitor.showMemoryPercentInMenuBar)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .tint(AppTheme.brand)
+                                        .fixedSize()
+
+                                    Toggle("CPU %", isOn: $cpuMonitor.showCPUPercentInMenuBar)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .tint(AppTheme.brand)
+                                        .fixedSize()
+                                }
                             }
 
-                            Spacer()
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "bell.badge.fill")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(diskMonitor.lowSpaceThreshold == .disabled ? AppTheme.textTertiary : AppTheme.brand)
 
-                            HStack(spacing: 16) {
-                                Toggle("菜单栏显示磁盘容量", isOn: $diskMonitor.showAvailableInMenuBar)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(AppTheme.textPrimary)
-                                    .tint(AppTheme.brand)
+                                    Text("低空间提醒阈值：")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(AppTheme.textPrimary)
 
-                                Toggle("菜单栏并排显示内存 %", isOn: $memoryMonitor.showMemoryPercentInMenuBar)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(AppTheme.textPrimary)
-                                    .tint(AppTheme.brand)
+                                    Picker("", selection: $diskMonitor.lowSpaceThreshold) {
+                                        ForEach(LowSpaceThreshold.allCases) { option in
+                                            Text(option.label).tag(option)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.menu)
+                                    .frame(width: 155)
+                                }
+
+                                HStack(spacing: 16) {
+                                    Toggle("菜单栏显示磁盘容量", isOn: $diskMonitor.showAvailableInMenuBar)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .tint(AppTheme.brand)
+
+                                    Toggle("并排显示内存 %", isOn: $memoryMonitor.showMemoryPercentInMenuBar)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .tint(AppTheme.brand)
+
+                                    Toggle("并排显示 CPU %", isOn: $cpuMonitor.showCPUPercentInMenuBar)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .tint(AppTheme.brand)
+                                }
                             }
                         }
                     }
@@ -378,8 +430,14 @@ struct TrashWatcherView: View {
         }
         .background(AppTheme.canvasBackground)
         .onAppear {
+            memoryMonitor.beginActiveObservation()
+            cpuMonitor.beginActiveObservation()
             diskMonitor.refreshAsync()
             loginItemManager.refreshStatus()
+        }
+        .onDisappear {
+            memoryMonitor.endActiveObservation()
+            cpuMonitor.endActiveObservation()
         }
     }
 

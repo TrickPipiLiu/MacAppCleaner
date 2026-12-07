@@ -34,7 +34,7 @@ struct SystemJunkCleanerView: View {
                 icon: "wand.and.stars",
                 iconTone: .emerald,
                 title: "日常系统与应用垃圾清理",
-                subtitle: "清理第三方软件运行缓存、沙盒内部纯缓存、崩溃转储日志与下载目录遗留安装包（不退登录、不碰聊天记录）"
+                subtitle: "清理应用运行缓存、崩溃日志与残留安装包"
             ) {
                 HStack(spacing: 10) {
                     ModernSearchField(

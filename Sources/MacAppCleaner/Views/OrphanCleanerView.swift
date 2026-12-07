@@ -25,7 +25,7 @@ struct OrphanCleanerView: View {
                 icon: "sparkles.rectangle.stack.fill",
                 iconTone: .amber,
                 title: "孤儿残留深度扫描",
-                subtitle: "交叉比对全盘现存应用（含 Spotlight 索引），揪出历史直接拖进废纸篓未删净的无主缓存与失效自启项"
+                subtitle: "比对现存应用，揪出已删软件的无主残留"
             ) {
                 HStack(spacing: 10) {
                     ModernSearchField(
@@ -55,6 +55,11 @@ struct OrphanCleanerView: View {
                     Text("正在交叉比对全盘已安装应用与 ~/Library、/Library 遗留数据...")
                         .font(.system(size: 12.5))
                         .foregroundStyle(AppTheme.textSecondary)
+                    Button("停止扫描") {
+                        viewModel.cancelOrphanScan()
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+                    .padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !viewModel.hasScannedOrphansOnce {

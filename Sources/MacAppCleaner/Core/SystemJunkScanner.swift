@@ -129,7 +129,7 @@ enum SystemJunkScanner {
         var slots = Array<SystemJunkItem?>(repeating: nil, count: pendingSpecs.count)
         let slotsLock = NSLock()
 
-        DispatchQueue.concurrentPerform(iterations: pendingSpecs.count) { idx in
+        SystemResourceThrottle.parallelForEach(count: pendingSpecs.count) { idx in
             let spec = pendingSpecs[idx]
             let bytes = SafetyGuard.calculateSizeBytes(at: spec.stdURL)
             guard bytes >= spec.minBytes else { return }

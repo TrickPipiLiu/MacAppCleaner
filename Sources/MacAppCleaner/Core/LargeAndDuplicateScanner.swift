@@ -1,12 +1,16 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 /// 大文件雷达与三级流水线（字节大小初筛 -> 首尾采样指纹 -> 全文件流式 SHA-256）精准重复文件扫描器
 /// 安全铁律：
-/// 1. 自动跳过所有 macOS 包目录（.app / .photoslibrary / .xcodeproj 等）、隐藏目录、.git 与 node_modules；
+/// 1. 自动跳过所有 macOS 包目录（.app / .photoslibrary / .xcodeproj 等）、隐藏目录、.git、node_modules 与未下载的 iCloud 云端占位文件；
 /// 2. 大文件默认一律不勾选；
 /// 3. 重复文件必须通过 100% 全量字节流 SHA-256 校验，且每组强制保留至少 1 份原件不可全删！
 enum LargeAndDuplicateScanner {
+
+    /// APFS SF_DATALESS 标志位（未下载到本地的 iCloud / FileProvider 云端占位文件）
+    private static let sfDatalessFlag: UInt32 = 0x4000_0000
 
     struct ScanReport {
         let largeFiles: [LargeFileItem]
@@ -56,8 +60,13 @@ enum LargeAndDuplicateScanner {
         largeFileThresholdBytes: Int64,
         minimumDuplicateBytes: Int64 = 1_048_576,
         autoSelectExtraDuplicates: Bool = true,
-        ignoreManager: UserIgnoreListManager = .shared
+        ignoreManager: UserIgnoreListManager = .shared,
+        shouldCancel: (() -> Bool)? = nil
     ) -> ScanReport {
+        if shouldCancel?() == true {
+            return ScanReport(largeFiles: [], duplicateGroups: [])
+        }
+
         let validRoots = roots
             .map(\.standardizedFileURL)
             .filter { SafetyGuard.validateExplicitFileScanRoot($0, homeDir: homeDir) == nil }
@@ -70,8 +79,13 @@ enum LargeAndDuplicateScanner {
             in: validRoots,
             homeDir: homeDir,
             minInterestedBytes: min(largeFileThresholdBytes, minimumDuplicateBytes),
-            ignoreManager: ignoreManager
+            ignoreManager: ignoreManager,
+            shouldCancel: shouldCancel
         )
+
+        if shouldCancel?() == true {
+            return ScanReport(largeFiles: [], duplicateGroups: [])
+        }
 
         let now = Date()
 
@@ -95,23 +109,45 @@ enum LargeAndDuplicateScanner {
             }
             .sorted { $0.sizeBytes > $1.sizeBytes }
 
+        if shouldCancel?() == true {
+            return ScanReport(largeFiles: [], duplicateGroups: [])
+        }
+
         // 2. 三阶段零误判重复文件检测（多核并发首尾采样 + 多核并发全文件流式 SHA-256）
         let dupCandidates = candidates.filter { $0.logicalBytes >= minimumDuplicateBytes }
         let duplicateGroups = detectExactDuplicates(
             candidates: dupCandidates,
-            autoSelectExtraDuplicates: autoSelectExtraDuplicates
+            autoSelectExtraDuplicates: autoSelectExtraDuplicates,
+            shouldCancel: shouldCancel
         )
+
+        if shouldCancel?() == true {
+            return ScanReport(largeFiles: [], duplicateGroups: [])
+        }
 
         return ScanReport(largeFiles: largeItems, duplicateGroups: duplicateGroups)
     }
 
     // MARK: - 安全常规文件枚举（自动跳过软链、隐藏目录与一切 macOS 包结构）
 
+    /// 判断文件是否为未下载到本地的 iCloud / FileProvider 云端占位文件（避免哈希读取触发后台隐式下载）
+    private static func isCloudDatalessPlaceholder(url: URL, resourceValues: URLResourceValues) -> Bool {
+        if resourceValues.ubiquitousItemDownloadingStatus == .notDownloaded {
+            return true
+        }
+        var st = stat()
+        if lstat(url.path, &st) == 0, (st.st_flags & sfDatalessFlag) != 0 {
+            return true
+        }
+        return false
+    }
+
     private static func enumerateSafeRegularFiles(
         in roots: [URL],
         homeDir: String,
         minInterestedBytes: Int64,
-        ignoreManager: UserIgnoreListManager
+        ignoreManager: UserIgnoreListManager,
+        shouldCancel: (() -> Bool)? = nil
     ) -> [CandidateFile] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [
@@ -122,13 +158,15 @@ enum LargeAndDuplicateScanner {
             .fileSizeKey,
             .totalFileAllocatedSizeKey,
             .fileAllocatedSizeKey,
-            .contentModificationDateKey
+            .contentModificationDateKey,
+            .ubiquitousItemDownloadingStatusKey
         ]
 
         var seenPaths = Set<String>()
         var results: [CandidateFile] = []
 
         for root in roots {
+            if shouldCancel?() == true { return [] }
             guard let enumerator = fm.enumerator(
                 at: root,
                 includingPropertiesForKeys: keys,
@@ -137,6 +175,7 @@ enum LargeAndDuplicateScanner {
             ) else { continue }
 
             for case let url as URL in enumerator {
+                if shouldCancel?() == true { return [] }
                 guard let vals = try? url.resourceValues(forKeys: Set(keys)) else { continue }
 
                 if vals.isSymbolicLink == true {
@@ -164,6 +203,8 @@ enum LargeAndDuplicateScanner {
 
                 let std = url.standardizedFileURL
                 guard !seenPaths.contains(std.path) else { continue }
+                // 跳过未下载到本地的 iCloud 云端占位文件，绝不触发隐式下载流量
+                guard !isCloudDatalessPlaceholder(url: std, resourceValues: vals) else { continue }
                 guard !ignoreManager.isIgnored(url: std) else { continue }
                 guard SafetyGuard.rejectionReasonForUserExplicitFile(for: std, allowedScanRoots: roots, homeDir: homeDir) == nil else {
                     continue
@@ -188,8 +229,11 @@ enum LargeAndDuplicateScanner {
 
     private static func detectExactDuplicates(
         candidates: [CandidateFile],
-        autoSelectExtraDuplicates: Bool
+        autoSelectExtraDuplicates: Bool,
+        shouldCancel: (() -> Bool)? = nil
     ) -> [DuplicateFileGroup] {
+        if shouldCancel?() == true { return [] }
+
         // 阶段 1：按逻辑精确字节数分组（唯一字节大小直接 O(1) 排除，零磁盘读取）
         var byExactSize: [Int64: [CandidateFile]] = [:]
         for cand in candidates where cand.logicalBytes > 0 {
@@ -203,11 +247,12 @@ enum LargeAndDuplicateScanner {
                 stage2Inputs.append((exactSize, f))
             }
         }
-        guard !stage2Inputs.isEmpty else { return [] }
+        guard !stage2Inputs.isEmpty, shouldCancel?() != true else { return [] }
 
         var stage2Hashes = Array<String?>(repeating: nil, count: stage2Inputs.count)
         let stage2Lock = NSLock()
-        DispatchQueue.concurrentPerform(iterations: stage2Inputs.count) { idx in
+        SystemResourceThrottle.parallelForEach(count: stage2Inputs.count) { idx in
+            if shouldCancel?() == true { return }
             let entry = stage2Inputs[idx]
             if let h = computeHeadTailSampleHash(url: entry.file.url, fileSize: entry.exactSize) {
                 stage2Lock.lock()
@@ -215,6 +260,7 @@ enum LargeAndDuplicateScanner {
                 stage2Lock.unlock()
             }
         }
+        if shouldCancel?() == true { return [] }
 
         var byPartialKey: [String: (exactSize: Int64, files: [CandidateFile])] = [:]
         for idx in stage2Inputs.indices {
@@ -232,18 +278,20 @@ enum LargeAndDuplicateScanner {
                 stage3Inputs.append((bucket.exactSize, f))
             }
         }
-        guard !stage3Inputs.isEmpty else { return [] }
+        guard !stage3Inputs.isEmpty, shouldCancel?() != true else { return [] }
 
         var stage3FullSHA = Array<String?>(repeating: nil, count: stage3Inputs.count)
         let stage3Lock = NSLock()
-        DispatchQueue.concurrentPerform(iterations: stage3Inputs.count) { idx in
+        SystemResourceThrottle.parallelForEach(count: stage3Inputs.count) { idx in
+            if shouldCancel?() == true { return }
             let entry = stage3Inputs[idx]
-            if let sha = computeFullStreamSHA256(url: entry.file.url) {
+            if let sha = computeFullStreamSHA256(url: entry.file.url, shouldCancel: shouldCancel) {
                 stage3Lock.lock()
                 stage3FullSHA[idx] = sha
                 stage3Lock.unlock()
             }
         }
+        if shouldCancel?() == true { return [] }
 
         var byFullSHA256: [String: (exactSize: Int64, files: [CandidateFile])] = [:]
         for idx in stage3Inputs.indices {
@@ -333,13 +381,15 @@ enum LargeAndDuplicateScanner {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    static func computeFullStreamSHA256(url: URL) -> String? {
+    static func computeFullStreamSHA256(url: URL, shouldCancel: (() -> Bool)? = nil) -> String? {
+        if shouldCancel?() == true { return nil }
         guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? fh.close() }
 
         var hasher = SHA256()
         let chunkSize = 1_048_576 // 1 MB 流式分块，恒定极低内存占用
         while true {
+            if shouldCancel?() == true { return nil }
             let chunk: Data? = autoreleasepool {
                 try? fh.read(upToCount: chunkSize)
             }
@@ -347,6 +397,7 @@ enum LargeAndDuplicateScanner {
             hasher.update(data: data)
         }
 
+        if shouldCancel?() == true { return nil }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 

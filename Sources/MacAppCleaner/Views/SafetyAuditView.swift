@@ -3,6 +3,12 @@ import AppKit
 
 struct SafetyAuditView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var store: SystemToolboxStore
+
+    init(viewModel: AppViewModel) {
+        self.viewModel = viewModel
+        self.store = viewModel.toolboxStore
+    }
 
     private static let timeFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -14,27 +20,27 @@ struct SafetyAuditView: View {
         VStack(spacing: 0) {
             PageHeroHeader(
                 icon: "checkmark.shield.fill",
-                iconTone: (viewModel.safetyAuditReport?.allPassed ?? true) ? .emerald : .crimson,
+                iconTone: (store.safetyAuditReport?.allPassed ?? true) ? .emerald : .crimson,
                 title: "双向安全边界自检中心",
-                subtitle: "采用「正向作用域白名单准入 + 系统核心禁区黑名单」双层铁闸，实时校验防越界与防误删规则"
+                subtitle: "双向白名单与禁区黑名单实时干跑校验"
             ) {
                 Button {
-                    Task { await viewModel.runSafetySelfAudit() }
+                    Task { await store.runSafetySelfAudit() }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "bolt.shield.fill")
                             .font(.system(size: 12, weight: .semibold))
-                        Text(viewModel.isRunningSafetyAudit ? "正在执行自检..." : "重新运行全部自检")
+                        Text(store.isRunningSafetyAudit ? "正在执行自检..." : "重新运行全部自检")
                     }
                 }
                 .buttonStyle(BrandPrimaryButtonStyle())
-                .disabled(viewModel.isRunningSafetyAudit)
+                .disabled(store.isRunningSafetyAudit)
             }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     // 顶部三列指标汇总卡片
-                    if let report = viewModel.safetyAuditReport {
+                    if let report = store.safetyAuditReport {
                         HStack(spacing: 14) {
                             MetricSummaryCard(
                                 title: "安全边界自检通过率",
@@ -75,25 +81,25 @@ struct SafetyAuditView: View {
                         HStack(spacing: 10) {
                             ModernSearchField(
                                 placeholder: "输入任意路径测试边界，例如 /System/Library、~/Documents/合同.pdf 或 ~/Library/Caches/Homebrew",
-                                text: $viewModel.customAuditProbePath
+                                text: $store.customAuditProbePath
                             )
                             .onSubmit {
-                                viewModel.evaluateCustomProbePath()
+                                store.evaluateCustomProbePath()
                             }
 
                             Button("浏览选路径...") {
-                                viewModel.pickCustomProbePathViaPanel()
+                                store.pickCustomProbePathViaPanel()
                             }
                             .buttonStyle(SubtleSecondaryButtonStyle())
 
                             Button("测试判定") {
-                                viewModel.evaluateCustomProbePath()
+                                store.evaluateCustomProbePath()
                             }
                             .buttonStyle(BrandPrimaryButtonStyle())
-                            .disabled(viewModel.customAuditProbePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(store.customAuditProbePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
 
-                        if let probe = viewModel.customAuditProbeResult {
+                        if let probe = store.customAuditProbeResult {
                             let toneColor = probe.isBlocked ? AppTheme.ochre : AppTheme.sage
                             HStack(spacing: 10) {
                                 Image(systemName: probe.isBlocked ? "hand.raised.fill" : "checkmark.circle.fill")
@@ -125,7 +131,7 @@ struct SafetyAuditView: View {
                     UserIgnoredAllowlistCard(viewModel: viewModel)
 
                     // 五大防御域分组卡片
-                    if let report = viewModel.safetyAuditReport {
+                    if let report = store.safetyAuditReport {
                         ForEach(SafetyAuditDomain.allCases) { domain in
                             let items = report.entries.filter { $0.domain == domain }
                             if !items.isEmpty {
@@ -186,7 +192,7 @@ struct SafetyAuditView: View {
                                 }
                             }
                         }
-                    } else if viewModel.isRunningSafetyAudit {
+                    } else if store.isRunningSafetyAudit {
                         VStack(spacing: 14) {
                             ProgressView()
                                 .controlSize(.large)
@@ -215,8 +221,8 @@ struct SafetyAuditView: View {
             Text("清空不会删除硬盘上的任何文件，仅让曾被隐藏的应用或缓存目录恢复出现在扫描列表中。")
         }
         .task {
-            if viewModel.safetyAuditReport == nil {
-                await viewModel.runSafetySelfAudit()
+            if store.safetyAuditReport == nil {
+                await store.runSafetySelfAudit()
             }
         }
     }

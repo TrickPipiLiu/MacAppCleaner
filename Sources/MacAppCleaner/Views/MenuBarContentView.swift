@@ -1,155 +1,15 @@
 import SwiftUI
 import AppKit
 
-/// 右上角菜单栏常驻状态图标与实时剩余容量/内存标签（独立订阅监控器，实现零延迟动态刷新）
-struct MenuBarStatusLabelView: View {
-    @ObservedObject var watcher: TrashWatcher
-    @ObservedObject var diskMonitor: DiskSpaceMonitor
-    @ObservedObject var memoryMonitor: MemoryPressureMonitor
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: iconSymbolName)
-            if let statusText = combinedStatusText {
-                Text(statusText)
-                    .monospacedDigit()
-            }
-        }
-    }
-
-    private var combinedStatusText: String? {
-        var parts: [String] = []
-        if diskMonitor.showAvailableInMenuBar, diskMonitor.snapshot.totalBytes > 0 {
-            parts.append(diskMonitor.snapshot.compactAvailableText)
-        }
-        if memoryMonitor.showMemoryPercentInMenuBar, memoryMonitor.snapshot.totalBytes > 0 {
-            parts.append("内存\(memoryMonitor.snapshot.usedPercentageInt)%")
-        }
-        guard !parts.isEmpty else { return nil }
-        return parts.joined(separator: " · ")
-    }
-
-    private var iconSymbolName: String {
-        if diskMonitor.isBelowAlertThreshold
-            || diskMonitor.currentHealthLevel == .critical
-            || memoryMonitor.snapshot.pressureLevel == .critical {
-            return "externaldrive.fill.badge.exclamationmark"
-        }
-        return watcher.isMonitoring ? "internaldrive.fill" : "internaldrive"
-    }
-}
-
-/// 可复用的高颜值圆环磁盘占用率仪表盘（同时供菜单栏悬浮窗与主界面守护页调用）
-struct DiskUsageRingGauge: View {
-    let usedRatio: Double
-    let healthLevel: DiskHealthLevel
-    var diameter: CGFloat = 68
-    var lineWidth: CGFloat = 7.5
-
-    private var ringColor: Color {
-        switch healthLevel {
-        case .healthy:  return AppTheme.brand
-        case .caution:  return AppTheme.ochre
-        case .critical: return AppTheme.danger
-        }
-    }
-
-    private var secondaryRingColor: Color {
-        switch healthLevel {
-        case .healthy:  return AppTheme.brandSecondary
-        case .caution:  return AppTheme.ochre.opacity(0.82)
-        case .critical: return AppTheme.danger.opacity(0.82)
-        }
-    }
-
-    var body: some View {
-        let clamped = min(1.0, max(0.02, usedRatio))
-        let pct = Int((min(1.0, max(0.0, usedRatio)) * 100.0).rounded())
-
-        ZStack {
-            Circle()
-                .stroke(AppTheme.subtleFill, lineWidth: lineWidth)
-
-            Circle()
-                .trim(from: 0, to: clamped)
-                .stroke(
-                    AngularGradient(
-                        colors: [ringColor, secondaryRingColor, ringColor],
-                        center: .center
-                    ),
-                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                )
-                .rotationEffect(.degrees(-90))
-
-            VStack(spacing: 0) {
-                Text("\(pct)%")
-                    .font(.system(size: diameter * 0.235, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(AppTheme.textPrimary)
-                Text("已用")
-                    .font(.system(size: max(9.5, diameter * 0.145), weight: .medium))
-                    .foregroundStyle(AppTheme.textTertiary)
-            }
-        }
-        .frame(width: diameter, height: diameter)
-    }
-}
-
-/// 分段三色物理内存压力进度条（清晰区分应用内存、系统联动内存与压缩内存）
-private struct MemoryPressureSegmentedBar: View {
-    let snapshot: SystemMemorySnapshot
-
-    var body: some View {
-        let total = max(1.0, Double(snapshot.totalBytes))
-        let appFrac = min(1.0, max(0.0, Double(snapshot.appMemoryBytes) / total))
-        let wiredFrac = min(max(0.0, 1.0 - appFrac), max(0.0, Double(snapshot.wiredBytes) / total))
-        let compFrac = min(max(0.0, 1.0 - appFrac - wiredFrac), max(0.0, Double(snapshot.compressedBytes) / total))
-
-        let appColor: Color = {
-            switch snapshot.pressureLevel {
-            case .normal:   return AppTheme.sage
-            case .warning:  return AppTheme.ochre
-            case .critical: return AppTheme.danger
-            }
-        }()
-
-        GeometryReader { geo in
-            let w = geo.size.width
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(AppTheme.subtleFill)
-
-                HStack(spacing: 1) {
-                    if appFrac > 0.005 {
-                        Rectangle()
-                            .fill(appColor)
-                            .frame(width: max(3, w * appFrac))
-                    }
-                    if wiredFrac > 0.005 {
-                        Rectangle()
-                            .fill(AppTheme.brand)
-                            .frame(width: max(3, w * wiredFrac))
-                    }
-                    if compFrac > 0.005 {
-                        Rectangle()
-                            .fill(AppTheme.brandSecondary)
-                            .frame(width: max(3, w * compFrac))
-                    }
-                }
-                .clipShape(Capsule())
-            }
-        }
-        .frame(height: 7)
-    }
-}
-
-/// 右上角菜单栏实时磁盘容量 + 内存压力与 Top 3 内存大户速控面板（全程零 @State 宏）
+/// 右上角菜单栏精炼控制中心面板（磁盘 + 内存/CPU 双览联动切换 + 独立偏好设置页，全程零 @State 宏）
 struct MenuBarContentView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var loginItemManager: LoginItemManager
     @ObservedObject private var watcher: TrashWatcher
     @ObservedObject private var diskMonitor: DiskSpaceMonitor
     @ObservedObject private var memoryMonitor: MemoryPressureMonitor
+    @ObservedObject private var cpuMonitor: CPUUsageMonitor
+    @StateObject private var uiState = MenuBarUIState()
 
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
@@ -160,42 +20,137 @@ struct MenuBarContentView: View {
         self.watcher = viewModel.trashWatcher
         self.diskMonitor = viewModel.diskMonitor
         self.memoryMonitor = viewModel.memoryMonitor
+        self.cpuMonitor = viewModel.cpuMonitor
     }
 
     var body: some View {
         let snap = diskMonitor.snapshot
         let health = diskMonitor.currentHealthLevel
         let memSnap = memoryMonitor.snapshot
+        let cpuSnap = cpuMonitor.snapshot
 
-        VStack(alignment: .leading, spacing: 10) {
-            // 1. 顶部品牌标识与实时刷新栏
-            HStack(spacing: 9) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [AppTheme.brand, AppTheme.brandSecondary],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
+        let layoutSignature = [
+            uiState.showSettings ? "S" : "M",
+            uiState.metricTab == .memory ? "MEM" : "CPU",
+            diskMonitor.isBelowAlertThreshold ? "1" : "0",
+            memoryMonitor.optimizationPlan != nil ? "1" : "0",
+            memoryMonitor.pendingConfirmation != nil ? "1" : "0",
+            memoryMonitor.isPurgingFileCache ? "1" : "0",
+            memoryMonitor.lastQuitFeedback != nil ? "1" : "0",
+            "\(memSnap.topConsumers.count)",
+            cpuMonitor.optimizationAdvice != nil ? "1" : "0",
+            cpuMonitor.pendingQuitConsumer != nil ? "1" : "0",
+            cpuMonitor.lastQuitFeedback != nil ? "1" : "0",
+            "\(cpuSnap.topConsumers.count)",
+            loginItemManager.autoStartState == .requiresSystemApproval ? "1" : "0"
+        ].joined(separator: "|")
+
+        VStack(alignment: .leading, spacing: 9) {
+            // 1. 顶部品牌标识与操作栏（刷新 + 偏好设置切页）
+            headerBar(health: health)
+
+            if uiState.showSettings {
+                settingsPageCard
+            } else {
+                // 2. 紧凑启动盘容量卡片
+                compactDiskCard(snap: snap, health: health)
+
+                // 3. 内存 + CPU 并排双览 + 当前聚焦项明细（同一时间仅展开一组列表与防丢数据确认抽屉）
+                unifiedPerformanceCard(memSnap: memSnap, cpuSnap: cpuSnap)
+
+                // 4. 单行 4 列高频快捷入口磁贴
+                quickActionStrip
+            }
+
+            // 5. 底部主控制台与退出栏
+            bottomFooterBar
+        }
+        .padding(12)
+        .frame(width: 358, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            MenuBarWindowAutoSizer(layoutSignature: layoutSignature)
+        )
+        .frame(width: 358, alignment: .top)
+        .background(AppTheme.canvasBackground)
+        .transaction { txn in
+            // 禁止 SwiftUI 自身逐帧插值外层高度，将高度伸缩权 100% 交给 MenuBarWindowAutoSizer 单次 AppKit 动画，彻底消除双重动画互搏抖动
+            txn.animation = nil
+        }
+        .onAppear {
+            uiState.showSettings = false
+            memoryMonitor.beginActiveObservation()
+            cpuMonitor.beginActiveObservation()
+            diskMonitor.refreshAsync()
+            memoryMonitor.refreshAsync(includeTopProcesses: true)
+            cpuMonitor.refreshAsync(includeTopProcesses: true)
+            loginItemManager.refreshStatus()
+
+            // 智能默认聚焦：内存偏高优先看内存，其次 CPU 偏高看 CPU
+            if memoryMonitor.snapshot.pressureLevel != .normal {
+                uiState.metricTab = .memory
+            } else if cpuMonitor.snapshot.loadLevel != .normal {
+                uiState.metricTab = .cpu
+            }
+        }
+        .onDisappear {
+            uiState.showSettings = false
+            memoryMonitor.endActiveObservation()
+            cpuMonitor.endActiveObservation()
+            memoryMonitor.cancelPendingConfirmation()
+            cpuMonitor.cancelPendingQuitConfirmation()
+        }
+    }
+
+    // MARK: - 1. 顶部品牌与切页栏
+
+    private func headerBar(health: DiskHealthLevel) -> some View {
+        HStack(spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [AppTheme.brand, AppTheme.brandSecondary],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
                         )
-                        .frame(width: 26, height: 26)
-                    Image(systemName: "sparkles.rectangle.stack.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
+                    )
+                    .frame(width: 24, height: 24)
+                Image(systemName: "sparkles.rectangle.stack.fill")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 0.5) {
+                Text(uiState.showSettings ? "菜单栏与守护设置" : "MacAppCleaner")
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(AppTheme.textPrimary)
+                Text(uiState.showSettings ? "自定义状态栏指标与开机守护" : (watcher.isMonitoring ? "磁盘、内存与 CPU 实时守护中" : "废纸篓监听已暂停"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppTheme.textTertiary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            if uiState.showSettings {
+                Button {
+                    uiState.showSettings = false
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text("返回")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 4)
+                    .foregroundStyle(AppTheme.brand)
+                    .background(AppTheme.brand.opacity(0.11))
+                    .clipShape(Capsule())
                 }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("MacAppCleaner")
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text(watcher.isMonitoring ? "磁盘与内存实时守护中" : "废纸篓监听已暂停")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(AppTheme.textTertiary)
-                }
-
-                Spacer()
-
+                .buttonStyle(.plain)
+            } else {
                 StatusTagPill(
                     text: health.badgeText,
                     icon: health == .healthy ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
@@ -205,264 +160,733 @@ struct MenuBarContentView: View {
                 Button {
                     diskMonitor.refreshAsync()
                     memoryMonitor.refreshAsync(includeTopProcesses: true)
+                    cpuMonitor.refreshAsync(includeTopProcesses: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle((diskMonitor.isRefreshing || memoryMonitor.isRefreshing) ? AppTheme.brand : AppTheme.textSecondary)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle((diskMonitor.isRefreshing || memoryMonitor.isRefreshing || cpuMonitor.isRefreshing) ? AppTheme.brand : AppTheme.textSecondary)
                         .frame(width: 24, height: 24)
                         .background(AppTheme.subtleFill)
                         .clipShape(Circle())
+                        .interactiveHover(cornerRadius: 12, hoverFill: AppTheme.brand.opacity(0.12), hoverBorder: AppTheme.brand.opacity(0.24))
                 }
                 .buttonStyle(.plain)
-                .help("立即刷新磁盘容量与内存排行")
-            }
+                .help("立即刷新磁盘、内存与 CPU 指标")
+                .accessibilityLabel("立即刷新磁盘、内存与 CPU 指标")
 
-            // 2. 启动盘容量核心仪表盘卡片
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 13) {
-                    DiskUsageRingGauge(
-                        usedRatio: snap.usedRatio,
-                        healthLevel: health,
-                        diameter: 60,
-                        lineWidth: 6.5
-                    )
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "internaldrive.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.textSecondary)
-                            Text(snap.volumeName)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.textSecondary)
-                                .lineLimit(1)
-
-                            Spacer(minLength: 4)
-
-                            if snap.trashBytes > 0 {
-                                Button {
-                                    dismiss()
-                                    PermissionManager.openTrashInFinder()
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "trash.fill")
-                                            .font(.system(size: 9.5))
-                                        Text(ByteFormatter.string(from: snap.trashBytes))
-                                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                            .monospacedDigit()
-                                    }
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2.5)
-                                    .foregroundStyle(AppTheme.ochre)
-                                    .background(AppTheme.ochre.opacity(0.11))
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .help("点击打开系统废纸篓")
-                            }
-                        }
-
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(ByteFormatter.string(from: snap.availableImportantBytes))
-                                .font(.system(size: 18, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(health == .critical ? AppTheme.danger : (health == .caution ? AppTheme.ochre : AppTheme.textPrimary))
-                            Text("可用")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(AppTheme.textSecondary)
-                        }
-
-                        Text("已用 \(ByteFormatter.string(from: snap.usedBytes)) / 总计 \(ByteFormatter.string(from: snap.totalBytes))")
-                            .font(.system(size: 10.5))
-                            .monospacedDigit()
-                            .foregroundStyle(AppTheme.textTertiary)
-                            .lineLimit(1)
-                    }
+                Button {
+                    memoryMonitor.cancelPendingConfirmation()
+                    cpuMonitor.cancelPendingQuitConfirmation()
+                    uiState.showSettings = true
+                } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .frame(width: 24, height: 24)
+                        .background(AppTheme.subtleFill)
+                        .clipShape(Circle())
+                        .interactiveHover(cornerRadius: 12, hoverFill: AppTheme.brand.opacity(0.12), hoverBorder: AppTheme.brand.opacity(0.24))
                 }
+                .buttonStyle(.plain)
+                .help("配置菜单栏显示项、低空间预警线与开机自启")
+                .accessibilityLabel("打开菜单栏与守护设置")
+            }
+        }
+    }
 
-                if diskMonitor.isBelowAlertThreshold {
-                    HStack(spacing: 6) {
-                        Image(systemName: "bell.badge.fill")
+    // MARK: - 2. 紧凑启动盘容量卡片
+
+    private func compactDiskCard(snap: DiskCapacitySnapshot, health: DiskHealthLevel) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 12) {
+                DiskUsageRingGauge(
+                    usedRatio: snap.usedRatio,
+                    healthLevel: health,
+                    diameter: 50,
+                    lineWidth: 5.5
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "internaldrive.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(AppTheme.textSecondary)
+                        Text(snap.volumeName)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        if snap.trashBytes > 0 {
+                            Button {
+                                dismiss()
+                                PermissionManager.openTrashInFinder()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "trash.fill")
+                                        .font(.system(size: 9))
+                                    Text(ByteFormatter.string(from: snap.trashBytes))
+                                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                }
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .foregroundStyle(AppTheme.ochre)
+                                .background(AppTheme.ochre.opacity(0.11))
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("点击打开系统废纸篓")
+                        }
+                    }
+
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(ByteFormatter.string(from: snap.availableImportantBytes))
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(health == .critical ? AppTheme.danger : (health == .caution ? AppTheme.ochre : AppTheme.textPrimary))
+                        Text("可用")
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(AppTheme.danger)
-                        Text("可用空间低于 \(diskMonitor.lowSpaceThreshold.rawValue) GB 预警线，建议执行安全体检。")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(AppTheme.danger)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+
+                    Text("已用 \(ByteFormatter.string(from: snap.usedBytes)) / 总计 \(ByteFormatter.string(from: snap.totalBytes))")
+                        .font(.system(size: 10))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textTertiary)
+                        .lineLimit(1)
+                }
+            }
+
+            if diskMonitor.isBelowAlertThreshold {
+                HStack(spacing: 5) {
+                    Image(systemName: "bell.badge.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AppTheme.danger)
+                    Text("可用空间低于 \(diskMonitor.lowSpaceThreshold.rawValue) GB 预警线，建议执行安全体检。")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(AppTheme.danger)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.danger.opacity(0.09))
+                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            }
+        }
+        .elevatedCard(padding: 10, cornerRadius: 11)
+    }
+
+    // MARK: - 3. 内存 + CPU 并排双览与联动详情卡片
+
+    private func unifiedPerformanceCard(memSnap: SystemMemorySnapshot, cpuSnap: SystemCPUSnapshot) -> some View {
+        let isMemoryActive = (uiState.metricTab == .memory)
+        return VStack(alignment: .leading, spacing: 8.5) {
+            // 上半部：内存 & CPU 并排双微卡（点击切换下方详情）
+            HStack(spacing: 7) {
+                // 左侧：物理内存概览磁贴
+                Button {
+                    if uiState.metricTab != .memory {
+                        cpuMonitor.cancelPendingQuitConfirmation()
+                        uiState.metricTab = .memory
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "memorychip.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(memoryPressureColor(memSnap.pressureLevel))
+                            Text("内存")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Spacer(minLength: 2)
+                            Text("\(memSnap.usedPercentageInt)%")
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(memoryPressureColor(memSnap.pressureLevel))
+                        }
+
+                        MemoryPressureSegmentedBar(snapshot: memSnap, height: 5)
+
+                        HStack(spacing: 3) {
+                            Text("\(ByteFormatter.compactDiskString(from: memSnap.usedBytes))/\(ByteFormatter.compactDiskString(from: memSnap.totalBytes))")
+                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.textTertiary)
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            Text(memSnap.pressureLevel.badgeText)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(memoryPressureColor(memSnap.pressureLevel))
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(isMemoryActive ? AppTheme.selectedCardSurface : AppTheme.subtleFill.opacity(0.45))
+                    .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .strokeBorder(
+                                isMemoryActive ? AppTheme.brand.opacity(0.42) : AppTheme.borderSubtle,
+                                lineWidth: isMemoryActive ? 1.2 : 0.8
+                            )
+                    }
+                    .interactiveHover(
+                        cornerRadius: 8.5,
+                        hoverFill: AppTheme.subtleFill.opacity(0.75),
+                        hoverBorder: AppTheme.brand.opacity(0.24),
+                        isEnabled: !isMemoryActive
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                // 右侧：CPU 负载概览磁贴
+                Button {
+                    if uiState.metricTab != .cpu {
+                        memoryMonitor.cancelPendingConfirmation()
+                        uiState.metricTab = .cpu
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "cpu.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(cpuLoadColor(cpuSnap.loadLevel))
+                            Text("CPU")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Spacer(minLength: 2)
+                            Text("\(cpuSnap.totalPercentageInt)%")
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(cpuLoadColor(cpuSnap.loadLevel))
+                        }
+
+                        CPULoadSegmentedBar(snapshot: cpuSnap, height: 5)
+
+                        HStack(spacing: 3) {
+                            Text("\(cpuSnap.logicalCoreCount)核 · 负载\(String(format: "%.1f", cpuSnap.loadAverage1m))")
+                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.textTertiary)
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            Text(cpuSnap.loadLevel.badgeText)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(cpuLoadColor(cpuSnap.loadLevel))
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(!isMemoryActive ? AppTheme.selectedCardSurface : AppTheme.subtleFill.opacity(0.45))
+                    .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .strokeBorder(
+                                !isMemoryActive ? AppTheme.brand.opacity(0.42) : AppTheme.borderSubtle,
+                                lineWidth: !isMemoryActive ? 1.2 : 0.8
+                            )
+                    }
+                    .interactiveHover(
+                        cornerRadius: 8.5,
+                        hoverFill: AppTheme.subtleFill.opacity(0.75),
+                        hoverBorder: AppTheme.brand.opacity(0.24),
+                        isEnabled: isMemoryActive
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // 下半部：当前选中指标的明细、优化建议、二次确认抽屉与 Top 3 应用
+            if isMemoryActive {
+                memoryDetailBody(memSnap: memSnap)
+            } else {
+                cpuDetailBody(cpuSnap: cpuSnap)
+            }
+        }
+        .elevatedCard(padding: 10, cornerRadius: 11)
+    }
+
+    @ViewBuilder
+    private func memoryDetailBody(memSnap: SystemMemorySnapshot) -> some View {
+        HStack(spacing: 9) {
+            MemoryLegendDot(color: memoryPressureColor(memSnap.pressureLevel), text: "应用 \(ByteFormatter.compactDiskString(from: memSnap.appMemoryBytes))")
+            MemoryLegendDot(color: AppTheme.brand, text: "联动 \(ByteFormatter.compactDiskString(from: memSnap.wiredBytes))")
+            MemoryLegendDot(color: AppTheme.brandSecondary, text: "压缩 \(ByteFormatter.compactDiskString(from: memSnap.compressedBytes))")
+            Spacer(minLength: 0)
+            if memSnap.swapUsedBytes >= 268_435_456 {
+                Text("交换 \(ByteFormatter.compactDiskString(from: memSnap.swapUsedBytes))")
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.ochre)
+            }
+        }
+
+        if let plan = memoryMonitor.optimizationPlan {
+            MemoryOptimizationAdviceBanner(
+                plan: plan,
+                isBusy: memoryMonitor.isBusy,
+                onSelectAppsToQuit: {
+                    memoryMonitor.requestBatchQuitSelection()
+                },
+                onRequestPurgeCache: {
+                    memoryMonitor.requestPurgeFileCacheConfirmation()
+                },
+                onOpenSmartCare: {
+                    jumpToMainSection(.smartCare) {
+                        await viewModel.runSmartCareScan()
+                    }
+                }
+            )
+        }
+
+        if let pending = memoryMonitor.pendingConfirmation {
+            MemoryCleanupConfirmationPanel(
+                confirmation: pending,
+                topConsumers: memSnap.topConsumers,
+                isBusy: memoryMonitor.isBusy,
+                onToggleBatchApp: { appID in
+                    memoryMonitor.toggleBatchSelection(appID: appID)
+                },
+                onBringToFront: { consumer in
+                    memoryMonitor.bringAppToFrontForCheck(consumer)
+                },
+                onCancel: {
+                    memoryMonitor.cancelPendingConfirmation()
+                },
+                onConfirm: {
+                    memoryMonitor.confirmAndExecutePendingCleanup()
+                }
+            )
+        }
+
+        if memoryMonitor.isPurgingFileCache {
+            HStack(spacing: 7) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("正在安全释放系统文件缓存（不会关闭任何应用）...")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(AppTheme.brand)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppTheme.brand.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+
+        if !memSnap.topConsumers.isEmpty {
+            Rectangle()
+                .fill(AppTheme.dividerLine)
+                .frame(height: 1)
+
+            VStack(spacing: 5) {
+                ForEach(memSnap.topConsumers) { appItem in
+                    let isQuitting = (memoryMonitor.quittingAppID == appItem.id)
+                    let isPendingThisApp: Bool = {
+                        if case .singleApp(let pendingApp) = memoryMonitor.pendingConfirmation {
+                            return pendingApp.id == appItem.id
+                        }
+                        return false
+                    }()
+
+                    HStack(spacing: 7) {
+                        Image(nsImage: appItem.icon)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 18, height: 18)
+
+                        Text(appItem.name)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .lineLimit(1)
+
+                        if appItem.processCount > 1 {
+                            Text("×\(appItem.processCount)")
+                                .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                                .foregroundStyle(AppTheme.textTertiary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Text(ByteFormatter.string(from: appItem.footprintBytes))
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.textSecondary)
+
+                        Button {
+                            if isPendingThisApp {
+                                memoryMonitor.cancelPendingConfirmation()
+                            } else {
+                                memoryMonitor.requestSingleAppQuitConfirmation(appItem)
+                            }
+                        } label: {
+                            if isQuitting {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .frame(width: 34, height: 19)
+                            } else {
+                                Text(isPendingThisApp ? "待确认" : "退出")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .padding(.horizontal, 6.5)
+                                    .padding(.vertical, 2)
+                                    .foregroundStyle(isPendingThisApp ? AppTheme.ochre : AppTheme.brand)
+                                    .background((isPendingThisApp ? AppTheme.ochre : AppTheme.brand).opacity(0.12))
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(memoryMonitor.isBusy)
+                        .help("点击后先展开防丢数据二次确认，确认后才温和退出")
+                    }
+                }
+            }
+        }
+
+        if let feedback = memoryMonitor.lastQuitFeedback {
+            Text(feedback)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(memoryMonitor.lastFeedbackIsWarning ? AppTheme.ochre : AppTheme.sage)
+                .lineLimit(2)
+        }
+    }
+
+    @ViewBuilder
+    private func cpuDetailBody(cpuSnap: SystemCPUSnapshot) -> some View {
+        HStack(spacing: 9) {
+            MemoryLegendDot(color: cpuLoadColor(cpuSnap.loadLevel), text: "用户 \(cpuSnap.userPercentageInt)%")
+            MemoryLegendDot(color: AppTheme.brand, text: "系统 \(cpuSnap.systemPercentageInt)%")
+            Spacer(minLength: 0)
+            Text(cpuSnap.chipName)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(AppTheme.textTertiary)
+                .lineLimit(1)
+        }
+
+        if let advice = cpuMonitor.optimizationAdvice {
+            let tint = advice.loadLevel == .high ? AppTheme.danger : AppTheme.ochre
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(tint)
+                    Text(advice.headline)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                }
+                Text(advice.detail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(tint.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(tint.opacity(0.22), lineWidth: 1)
+            }
+        }
+
+        if let pendingCPUApp = cpuMonitor.pendingQuitConsumer {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "hand.raised.shield.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.ochre)
+                    Text("确认温和退出「\(pendingCPUApp.name)」？")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+                }
+
+                Text("当前占用 CPU \(pendingCPUApp.formattedPercent)。退出前请确认没有进行中的编译、渲染或未保存文档；仅发送温和退出信号，绝不强制结束进程。")
+                    .font(.system(size: 10))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 6) {
+                    Button {
+                        cpuMonitor.bringAppToFrontForCheck(pendingCPUApp)
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "arrow.up.forward.app")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("先切去看看")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 3.5)
+                        .foregroundStyle(AppTheme.brand)
+                        .background(AppTheme.brand.opacity(0.10))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 0)
+
+                    Button("取消") {
+                        cpuMonitor.cancelPendingQuitConfirmation()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(AppTheme.subtleFill)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                    Button("确认退出") {
+                        cpuMonitor.confirmAndExecutePendingQuit()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(AppTheme.ochre)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .disabled(cpuMonitor.quittingAppID != nil)
+                }
+            }
+            .padding(8.5)
+            .background(AppTheme.cardSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .strokeBorder(AppTheme.ochre.opacity(0.42), lineWidth: 1.2)
+            }
+        }
+
+        Rectangle()
+            .fill(AppTheme.dividerLine)
+            .frame(height: 1)
+
+        if cpuSnap.topConsumers.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(AppTheme.sage)
+                Text("当前无高耗 CPU 的第三方前台应用")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(AppTheme.textTertiary)
+            }
+            .padding(.vertical, 2)
+        } else {
+            VStack(spacing: 5) {
+                ForEach(cpuSnap.topConsumers) { appItem in
+                    let isQuitting = (cpuMonitor.quittingAppID == appItem.id)
+                    let isPending = (cpuMonitor.pendingQuitConsumer?.id == appItem.id)
+                    HStack(spacing: 7) {
+                        Image(nsImage: appItem.icon)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 18, height: 18)
+
+                        Text(appItem.name)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .lineLimit(1)
+
+                        if appItem.processCount > 1 {
+                            Text("×\(appItem.processCount)")
+                                .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                                .foregroundStyle(AppTheme.textTertiary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Text(appItem.formattedPercent)
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(appItem.cpuPercent >= 50 ? AppTheme.ochre : AppTheme.textSecondary)
+
+                        Button {
+                            if isPending {
+                                cpuMonitor.cancelPendingQuitConfirmation()
+                            } else {
+                                cpuMonitor.requestGentleQuitConfirmation(appItem)
+                            }
+                        } label: {
+                            if isQuitting {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .frame(width: 34, height: 19)
+                            } else {
+                                Text(isPending ? "待确认" : "退出")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .padding(.horizontal, 6.5)
+                                    .padding(.vertical, 2)
+                                    .foregroundStyle(isPending ? AppTheme.ochre : AppTheme.brand)
+                                    .background((isPending ? AppTheme.ochre : AppTheme.brand).opacity(0.12))
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(cpuMonitor.quittingAppID != nil)
+                        .help("点击后先展开防丢数据二次确认，确认后才温和退出")
+                    }
+                }
+            }
+        }
+
+        if let feedback = cpuMonitor.lastQuitFeedback {
+            Text(feedback)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(cpuMonitor.lastFeedbackIsWarning ? AppTheme.ochre : AppTheme.sage)
+                .lineLimit(2)
+        }
+    }
+
+    // MARK: - 4. 单行 4 列紧凑快捷入口条
+
+    private var quickActionStrip: some View {
+        HStack(spacing: 6) {
+            MenuBarMiniActionTile(
+                icon: "bolt.heart.fill",
+                title: "安全体检",
+                tint: AppTheme.sage,
+                tooltip: "零风险释放纯缓存"
+            ) {
+                jumpToMainSection(.smartCare) {
+                    await viewModel.runSmartCareScan()
+                }
+            }
+
+            MenuBarMiniActionTile(
+                icon: "square.grid.2x2.fill",
+                title: "连根卸载",
+                tint: AppTheme.brandSecondary,
+                tooltip: "应用本体 + 残留同清"
+            ) {
+                jumpToMainSection(.uninstaller) {
+                    if viewModel.installedApps.isEmpty {
+                        await viewModel.loadInstalledApps()
+                    }
+                }
+            }
+
+            MenuBarMiniActionTile(
+                icon: "chart.pie.fill",
+                title: "空间透视",
+                tint: AppTheme.brand,
+                tooltip: "逐层定位大文件夹"
+            ) {
+                jumpToMainSection(.spaceLens) {
+                    if viewModel.spaceLensStore.rootNode == nil {
+                        await viewModel.runSpaceLensScan()
+                    }
+                }
+            }
+
+            MenuBarMiniActionTile(
+                icon: "cross.case.fill",
+                title: "急救工具",
+                tint: AppTheme.ochre,
+                tooltip: "释放本地快照与系统修复"
+            ) {
+                jumpToMainSection(.systemToolbox) {
+                    await viewModel.scanLocalTimeMachineSnapshots()
+                }
+            }
+        }
+    }
+
+    // MARK: - 独立菜单栏偏好设置子页（自适应紧凑双卡 + 状态栏实时预览）
+
+    private var menuBarLivePreviewText: String {
+        var parts: [String] = []
+        if diskMonitor.showAvailableInMenuBar, diskMonitor.snapshot.totalBytes > 0 {
+            parts.append(diskMonitor.snapshot.compactAvailableText)
+        }
+        if memoryMonitor.showMemoryPercentInMenuBar, memoryMonitor.snapshot.totalBytes > 0 {
+            parts.append("内存\(memoryMonitor.snapshot.usedPercentageInt)%")
+        }
+        if cpuMonitor.showCPUPercentInMenuBar {
+            parts.append("CPU \(cpuMonitor.snapshot.totalPercentageInt)%")
+        }
+        return parts.isEmpty ? "仅图标" : parts.joined(separator: " · ")
+    }
+
+    private var settingsPageCard: some View {
+        VStack(alignment: .leading, spacing: 8.5) {
+            // 卡片 A：状态栏实时指标开关 + 所见即所得预览胶囊
+            VStack(alignment: .leading, spacing: 7.5) {
+                HStack(spacing: 6) {
+                    Text("状态栏显示指标")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.textSecondary)
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "internaldrive.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(AppTheme.brand)
+                        Text(menuBarLivePreviewText)
+                            .font(.system(size: 9.8, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.textPrimary)
                             .lineLimit(1)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppTheme.danger.opacity(0.09))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3)
+                    .background(AppTheme.subtleFill)
+                    .clipShape(Capsule())
                 }
+
+                MenuBarCompactSwitchRow(
+                    icon: "internaldrive.fill",
+                    iconTint: AppTheme.brand,
+                    title: "磁盘剩余容量",
+                    isOn: $diskMonitor.showAvailableInMenuBar
+                )
+
+                MenuBarCompactSwitchRow(
+                    icon: "memorychip.fill",
+                    iconTint: AppTheme.sage,
+                    title: "物理内存占用 %",
+                    isOn: $memoryMonitor.showMemoryPercentInMenuBar
+                )
+
+                MenuBarCompactSwitchRow(
+                    icon: "cpu.fill",
+                    iconTint: AppTheme.brandSecondary,
+                    title: "CPU 实时负载 %",
+                    isOn: $cpuMonitor.showCPUPercentInMenuBar
+                )
             }
-            .elevatedCard(padding: 11, cornerRadius: 12)
+            .elevatedCard(padding: 10.5, cornerRadius: 11)
 
-            // 3. 实时物理内存压力条 + Top 3 内存大户一键温和退出舱
-            VStack(alignment: .leading, spacing: 8.5) {
-                HStack(spacing: 6) {
-                    Image(systemName: "memorychip.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(memoryPressureColor(memSnap.pressureLevel))
-
-                    Text("物理内存 \(ByteFormatter.string(from: memSnap.usedBytes)) / \(ByteFormatter.string(from: memSnap.totalBytes))")
-                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.textPrimary)
-
-                    Spacer()
-
-                    StatusTagPill(
-                        text: memSnap.pressureLevel.badgeText,
-                        tone: memoryPressureTone(memSnap.pressureLevel)
-                    )
-                }
-
-                MemoryPressureSegmentedBar(snapshot: memSnap)
-
-                HStack(spacing: 10) {
-                    MemoryLegendDot(color: memoryPressureColor(memSnap.pressureLevel), text: "应用 \(ByteFormatter.compactDiskString(from: memSnap.appMemoryBytes))")
-                    MemoryLegendDot(color: AppTheme.brand, text: "联动 \(ByteFormatter.compactDiskString(from: memSnap.wiredBytes))")
-                    MemoryLegendDot(color: AppTheme.brandSecondary, text: "压缩 \(ByteFormatter.compactDiskString(from: memSnap.compressedBytes))")
-                    Spacer(minLength: 0)
-                    if memSnap.swapUsedBytes >= 268_435_456 {
-                        Text("交换 \(ByteFormatter.compactDiskString(from: memSnap.swapUsedBytes))")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(AppTheme.ochre)
-                    }
-                }
-
-                if !memSnap.topConsumers.isEmpty {
-                    Rectangle()
-                        .fill(AppTheme.dividerLine)
-                        .frame(height: 1)
-
-                    VStack(spacing: 5.5) {
-                        ForEach(memSnap.topConsumers) { appItem in
-                            let isQuitting = (memoryMonitor.quittingAppID == appItem.id)
-                            HStack(spacing: 8) {
-                                Image(nsImage: appItem.icon)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(width: 20, height: 20)
-
-                                VStack(alignment: .leading, spacing: 0.5) {
-                                    Text(appItem.name)
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(AppTheme.textPrimary)
-                                        .lineLimit(1)
-                                    if appItem.processCount > 1 {
-                                        Text("含 \(appItem.processCount) 个关联进程合计")
-                                            .font(.system(size: 9.5))
-                                            .foregroundStyle(AppTheme.textTertiary)
-                                    }
-                                }
-
-                                Spacer(minLength: 4)
-
-                                Text(ByteFormatter.string(from: appItem.footprintBytes))
-                                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundStyle(AppTheme.textSecondary)
-
-                                Button {
-                                    memoryMonitor.gentleQuitConsumer(appItem)
-                                } label: {
-                                    if isQuitting {
-                                        ProgressView()
-                                            .controlSize(.mini)
-                                            .frame(width: 34, height: 20)
-                                    } else {
-                                        Text("退出")
-                                            .font(.system(size: 10.5, weight: .semibold))
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2.5)
-                                            .foregroundStyle(AppTheme.brand)
-                                            .background(AppTheme.brand.opacity(0.10))
-                                            .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(memoryMonitor.quittingAppID != nil)
-                                .help("发送标准温和退出信号（若有未保存文档会自动提示保存，绝不强制杀死丢稿）")
-                            }
-                        }
-                    }
-                }
-
-                if let feedback = memoryMonitor.lastQuitFeedback {
-                    Text(feedback)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(AppTheme.sage)
-                        .lineLimit(2)
-                }
-            }
-            .elevatedCard(padding: 11, cornerRadius: 12)
-
-            // 4. 高频清理快捷直达网格 (2x2)
-            VStack(spacing: 6.5) {
-                HStack(spacing: 6.5) {
-                    MenuBarQuickActionTile(
-                        icon: "bolt.heart.fill",
-                        title: "一键安全体检",
-                        subtitle: "零风险释放纯缓存",
-                        tint: AppTheme.sage
-                    ) {
-                        jumpToMainSection(.smartCare) {
-                            await viewModel.runSmartCareScan()
-                        }
-                    }
-
-                    MenuBarQuickActionTile(
-                        icon: "square.grid.2x2.fill",
-                        title: "应用连根卸载",
-                        subtitle: "本体 + 残留同清",
-                        tint: AppTheme.brandSecondary
-                    ) {
-                        jumpToMainSection(.uninstaller) {
-                            if viewModel.installedApps.isEmpty {
-                                await viewModel.loadInstalledApps()
-                            }
-                        }
-                    }
-                }
-
-                HStack(spacing: 6.5) {
-                    MenuBarQuickActionTile(
-                        icon: "chart.pie.fill",
-                        title: "磁盘空间透视",
-                        subtitle: "逐层定位大目录",
-                        tint: AppTheme.brand
-                    ) {
-                        jumpToMainSection(.spaceLens) {
-                            if viewModel.spaceLensRootNode == nil {
-                                await viewModel.runSpaceLensScan()
-                            }
-                        }
-                    }
-
-                    MenuBarQuickActionTile(
-                        icon: "cross.case.fill",
-                        title: "实用急救工具箱",
-                        subtitle: "释放快照与修复",
-                        tint: AppTheme.ochre
-                    ) {
-                        jumpToMainSection(.systemToolbox) {
-                            await viewModel.scanLocalTimeMachineSnapshots()
-                        }
-                    }
-                }
-            }
-
-            // 5. 低空间预警档位与常驻守护开关
+            // 卡片 B：空间预警线与后台守护
             VStack(alignment: .leading, spacing: 7.5) {
-                HStack {
-                    Label("低空间提醒线", systemImage: "bell.badge")
+                Text("空间预警与后台守护")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(AppTheme.textSecondary)
+
+                HStack(spacing: 7) {
+                    Image(systemName: "bell.badge.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.ochre)
+                        .frame(width: 20, height: 20)
+                        .background(AppTheme.ochre.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+
+                    Text("低空间提醒线")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(AppTheme.textPrimary)
-                    Spacer()
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
                     Picker("", selection: $diskMonitor.lowSpaceThreshold) {
                         ForEach(LowSpaceThreshold.allCases) { option in
                             Text(option.label).tag(option)
@@ -471,7 +895,7 @@ struct MenuBarContentView: View {
                     .labelsHidden()
                     .pickerStyle(.menu)
                     .controlSize(.small)
-                    .frame(width: 146)
+                    .frame(width: 142)
                 }
 
                 Rectangle()
@@ -479,17 +903,9 @@ struct MenuBarContentView: View {
                     .frame(height: 1)
 
                 MenuBarCompactSwitchRow(
-                    title: "在菜单栏显示磁盘剩余容量",
-                    isOn: $diskMonitor.showAvailableInMenuBar
-                )
-
-                MenuBarCompactSwitchRow(
-                    title: "在菜单栏并排显示内存占用 %",
-                    isOn: $memoryMonitor.showMemoryPercentInMenuBar
-                )
-
-                MenuBarCompactSwitchRow(
-                    title: "废纸篓拖入应用自动弹窗清残留",
+                    icon: "trash.fill",
+                    iconTint: AppTheme.ochre,
+                    title: "废纸篓拖入应用自动清残留",
                     isOn: Binding(
                         get: { watcher.isMonitoring },
                         set: { enabled in
@@ -503,7 +919,9 @@ struct MenuBarContentView: View {
                 )
 
                 MenuBarCompactSwitchRow(
-                    title: "开机自动静默驻留右上角菜单栏",
+                    icon: "power",
+                    iconTint: AppTheme.brand,
+                    title: "开机自动静默驻留菜单栏",
                     isOn: Binding(
                         get: { loginItemManager.autoStartState.isEnabledOrPending },
                         set: { enabled in
@@ -523,46 +941,46 @@ struct MenuBarContentView: View {
                             Text("前往系统「登录项」批准后台常驻权限...")
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .foregroundStyle(AppTheme.ochre)
+                        .background(AppTheme.ochre.opacity(0.09))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .elevatedCard(padding: 10, cornerRadius: 11)
-
-            // 6. 底部主控制台与退出栏
-            HStack(spacing: 8) {
-                Button {
-                    dismiss()
-                    openWindow(id: "main-window")
-                    AppDelegate.shared?.showMainConsoleWindow()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "macwindow")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("打开主控制台")
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(BrandPrimaryButtonStyle())
-
-                Button {
-                    NSApplication.shared.terminate(nil)
-                } label: {
-                    Text("退出")
-                        .padding(.horizontal, 4)
-                }
-                .buttonStyle(SubtleSecondaryButtonStyle())
-                .keyboardShortcut("q")
-            }
+            .elevatedCard(padding: 10.5, cornerRadius: 11)
         }
-        .padding(13)
-        .frame(width: 356)
-        .background(AppTheme.canvasBackground)
-        .onAppear {
-            diskMonitor.refreshAsync()
-            memoryMonitor.refreshAsync(includeTopProcesses: true)
-            loginItemManager.refreshStatus()
+    }
+
+    // MARK: - 5. 底部操作栏
+
+    private var bottomFooterBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                dismiss()
+                openWindow(id: "main-window")
+                AppDelegate.shared?.showMainConsoleWindow()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("打开主控制台")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(BrandPrimaryButtonStyle())
+
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Text("退出")
+                    .padding(.horizontal, 4)
+            }
+            .buttonStyle(SubtleSecondaryButtonStyle())
+            .keyboardShortcut("q")
         }
     }
 
@@ -586,14 +1004,6 @@ struct MenuBarContentView: View {
         }
     }
 
-    private func memoryPressureTone(_ level: MemoryPressureLevel) -> SemanticTone {
-        switch level {
-        case .normal:   return .emerald
-        case .warning:  return .amber
-        case .critical: return .crimson
-        }
-    }
-
     private func memoryPressureColor(_ level: MemoryPressureLevel) -> Color {
         switch level {
         case .normal:   return AppTheme.sage
@@ -601,88 +1011,13 @@ struct MenuBarContentView: View {
         case .critical: return AppTheme.danger
         }
     }
-}
 
-private struct MemoryLegendDot: View {
-    let color: Color
-    let text: String
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
-            Text(text)
-                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(AppTheme.textTertiary)
+    private func cpuLoadColor(_ level: CPULoadLevel) -> Color {
+        switch level {
+        case .normal:   return AppTheme.sage
+        case .elevated: return AppTheme.ochre
+        case .high:     return AppTheme.danger
         }
     }
 }
 
-private struct MenuBarQuickActionTile: View {
-    let icon: String
-    let title: String
-    let subtitle: String
-    let tint: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(tint.opacity(0.12))
-                        .frame(width: 27, height: 27)
-                    Image(systemName: icon)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(tint)
-                }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.system(size: 10))
-                        .foregroundStyle(AppTheme.textTertiary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppTheme.cardSurface)
-            .clipShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                    .strokeBorder(AppTheme.borderSubtle, lineWidth: 1)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 9.5, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct MenuBarCompactSwitchRow: View {
-    let title: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        HStack {
-            Text(title)
-                .font(.system(size: 11.5))
-                .foregroundStyle(AppTheme.textSecondary)
-                .lineLimit(1)
-            Spacer()
-            Toggle("", isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .tint(AppTheme.brand)
-        }
-    }
-}

@@ -98,63 +98,85 @@ struct SmartCareReport {
 /// 一键安全体检聚合引擎：多核并发扫描全盘 100% 纯安全可回收项，跨模块严格去重且零触碰用户数据与需提权目录
 enum SmartCareScanner {
 
-    /// 执行全盘并发纯安全体检（支持自定义 homeDir 与控制是否扫描本机全局开发/孤儿目录以服务于沙盒回归测试）
+    /// 执行全盘有界并发纯安全体检（启用磁盘 I/O 礼让 + 协作取消，避免嵌套全核并发拖慢其他运行中软件）
     static func runScan(
         homeDir: String = NSHomeDirectory(),
         runningBundleIDs: Set<String>,
         runningAppNames: Set<String>,
         includeGlobalDevAndOrphans: Bool = true,
-        ignoreManager: UserIgnoreListManager = .shared
+        ignoreManager: UserIgnoreListManager = .shared,
+        shouldCancel: (() -> Bool)? = nil
     ) -> SmartCareReport {
         let start = DispatchTime.now()
+
+        if shouldCancel?() == true {
+            return SmartCareReport(
+                scannedAt: Date(),
+                durationMilliseconds: 1,
+                buckets: [],
+                optionalInstallerCount: 0,
+                optionalInstallerBytes: 0
+            )
+        }
 
         var sysJunkResults: [SystemJunkItem] = []
         var devCacheResults: [DevCacheItem] = []
         var aiSnapshot: AIEditorAndModelSnapshot? = nil
         var orphanGroups: [OrphanGroup] = []
+        let resultLock = NSLock()
 
-        let group = DispatchGroup()
-
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            sysJunkResults = SystemJunkScanner.scanAllSystemJunk(
-                homeDir: homeDir,
-                includeSystemDiagnosticReports: includeGlobalDevAndOrphans,
-                runningBundleIDs: runningBundleIDs,
-                runningAppNames: runningAppNames,
-                ignoreManager: ignoreManager
-            )
-            group.leave()
-        }
-
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            aiSnapshot = AIEditorAndModelScanner.scanAll(
-                homeDir: homeDir,
-                runningBundleIDs: runningBundleIDs,
-                ignoreManager: ignoreManager
-            )
-            group.leave()
-        }
-
-        if includeGlobalDevAndOrphans {
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                devCacheResults = DevCacheScanner.scanAllDeveloperCaches(
+        let taskCount = includeGlobalDevAndOrphans ? 4 : 2
+        // 限制外层并发为 2（内部子扫描器本身已有有界并发），彻底杜绝 4 × N 线程超订阅与磁盘队列饱和
+        SystemResourceThrottle.parallelForEach(count: taskCount, maxConcurrency: 2, throttleDiskIO: true) { taskIdx in
+            if shouldCancel?() == true { return }
+            switch taskIdx {
+            case 0:
+                let junk = SystemJunkScanner.scanAllSystemJunk(
+                    homeDir: homeDir,
+                    includeSystemDiagnosticReports: includeGlobalDevAndOrphans,
+                    runningBundleIDs: runningBundleIDs,
+                    runningAppNames: runningAppNames,
+                    ignoreManager: ignoreManager
+                )
+                resultLock.lock()
+                sysJunkResults = junk
+                resultLock.unlock()
+            case 1:
+                let ai = AIEditorAndModelScanner.scanAll(
+                    homeDir: homeDir,
+                    runningBundleIDs: runningBundleIDs,
+                    ignoreManager: ignoreManager
+                )
+                resultLock.lock()
+                aiSnapshot = ai
+                resultLock.unlock()
+            case 2:
+                let dev = DevCacheScanner.scanAllDeveloperCaches(
                     runningBundleIDs: runningBundleIDs,
                     ignoreManager: ignoreManager
                 ).items
-                group.leave()
-            }
-
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                orphanGroups = OrphanScanner.scanOrphans(ignoreManager: ignoreManager)
-                group.leave()
+                resultLock.lock()
+                devCacheResults = dev
+                resultLock.unlock()
+            case 3:
+                let orphans = OrphanScanner.scanOrphans(ignoreManager: ignoreManager)
+                resultLock.lock()
+                orphanGroups = orphans
+                resultLock.unlock()
+            default:
+                break
             }
         }
 
-        group.wait()
+        if shouldCancel?() == true {
+            return SmartCareReport(
+                scannedAt: Date(),
+                durationMilliseconds: max(1, Int((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000)),
+                buckets: [],
+                optionalInstallerCount: 0,
+                optionalInstallerBytes: 0
+            )
+        }
 
         // 严格跨扫描器物理路径去重：防止同一缓存目录在不同分类桶被重复统计或重复移入废纸篓
         var seenCanonicalPaths = Set<String>()

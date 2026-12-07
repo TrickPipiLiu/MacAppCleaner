@@ -37,7 +37,7 @@ enum AppScanner {
         var slots = Array<InstalledApp?>(repeating: nil, count: foundURLs.count)
         let slotsLock = NSLock()
 
-        DispatchQueue.concurrentPerform(iterations: foundURLs.count) { index in
+        SystemResourceThrottle.parallelForEach(count: foundURLs.count) { index in
             let bundleURL = foundURLs[index]
             guard let app = inspectSingleAppBundle(at: bundleURL, isInTrash: false) else { return }
             if let selfID = currentBundleID, app.bundleIdentifier.lowercased() == selfID {
@@ -126,7 +126,7 @@ enum AppScanner {
         let stdPath = bundleURL.standardizedFileURL.path
         if stdPath.hasPrefix("/System/") || SafetyGuard.isAppleProtectedIdentifier(bundleID) {
             workspaceIconLock.lock()
-            let sysIcon = NSWorkspace.shared.icon(forFile: bundleURL.path)
+            let sysIcon = FileIconCache.shared.icon(forPath: bundleURL.path, isPackage: true)
             sysIcon.size = NSSize(width: 64, height: 64)
             workspaceIconLock.unlock()
 
@@ -159,7 +159,7 @@ enum AppScanner {
         let hasMASReceipt = fm.fileExists(atPath: bundleURL.appendingPathComponent("Contents/_MASReceipt/receipt").path)
 
         workspaceIconLock.lock()
-        let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
+        let icon = FileIconCache.shared.icon(forPath: bundleURL.path, isPackage: true)
         icon.size = NSSize(width: 64, height: 64)
         workspaceIconLock.unlock()
 

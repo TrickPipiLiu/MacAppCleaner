@@ -23,13 +23,13 @@ struct AppUninstallerView: View {
                 icon: "square.grid.2x2.fill",
                 iconTone: .accent,
                 title: "应用连根卸载",
-                subtitle: "融合 Bundle ID、签名 Team ID 与安装收据 (.bom)，按「本体 + 关联残留」总体积精准揪出空间大户"
+                subtitle: "按本体 + 关联残留总体积精准连根清理"
             ) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     ModernSearchField(
                         placeholder: "搜索应用或 Bundle ID...",
                         text: $viewModel.appSearchQuery,
-                        width: 205
+                        width: 190
                     )
 
                     Menu {
@@ -45,16 +45,18 @@ struct AppUninstallerView: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(AppTheme.brand)
                             Text(shortSortLabel(viewModel.appSortOrder))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
                         }
                     }
                     .buttonStyle(SubtleSecondaryButtonStyle())
+                    .fixedSize(horizontal: true, vertical: false)
 
                     Button {
                         viewModel.pickExternalAppBundleToUninstall()
@@ -78,6 +80,7 @@ struct AppUninstallerView: View {
                         }
                     }
                     .buttonStyle(BrandPrimaryButtonStyle())
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(viewModel.isScanningApps)
                 }
             }
@@ -168,7 +171,7 @@ struct AppUninstallerView: View {
                             .frame(height: 1)
                     }
                 }
-                .frame(width: 356)
+                .frame(width: 326)
                 .background(AppTheme.sidebarBackground.opacity(0.45))
 
                 // 细微垂直分割线
@@ -286,39 +289,40 @@ struct AppUninstallerView: View {
                             .reduce(Int64(0)) { $0 + $1.sizeBytes }
 
                         VStack(spacing: 0) {
-                            HStack(spacing: 8) {
-                                Text("勾选策略")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(AppTheme.textTertiary)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    Text("勾选策略")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(AppTheme.textTertiary)
+                                        .fixedSize()
 
-                                Button("彻底卸载（推荐）") {
-                                    viewModel.setAllLeftoversSelection(true, onlyExactAndHigh: true)
+                                    Button("彻底卸载（推荐）") {
+                                        viewModel.setAllLeftoversSelection(true, onlyExactAndHigh: true)
+                                    }
+                                    .buttonStyle(SubtleSecondaryButtonStyle())
+
+                                    Button("重装修复保数据") {
+                                        viewModel.setReinstallKeepUserDataSelection()
+                                    }
+                                    .buttonStyle(SubtleSecondaryButtonStyle())
+                                    .help("仅勾选应用本体与纯缓存，100% 保留本地聊天记录、笔记归档、数据库连接与个人设置")
+
+                                    Button("全部取消") {
+                                        viewModel.setAllLeftoversSelection(false)
+                                    }
+                                    .buttonStyle(SubtleSecondaryButtonStyle())
+
+                                    if hasAdminItemsSelected {
+                                        StatusTagPill(
+                                            text: "含系统级目录 · 清理时请求一次授权",
+                                            icon: "lock.shield.fill",
+                                            tone: .amber
+                                        )
+                                    }
                                 }
-                                .buttonStyle(SubtleSecondaryButtonStyle())
-
-                                Button("重装修复保数据（保留聊天/配置）") {
-                                    viewModel.setReinstallKeepUserDataSelection()
-                                }
-                                .buttonStyle(SubtleSecondaryButtonStyle())
-                                .help("仅勾选应用本体与纯缓存，100% 保留本地聊天记录、笔记归档、数据库连接与个人设置")
-
-                                Button("全部取消") {
-                                    viewModel.setAllLeftoversSelection(false)
-                                }
-                                .buttonStyle(SubtleSecondaryButtonStyle())
-
-                                Spacer()
-
-                                if hasAdminItemsSelected {
-                                    StatusTagPill(
-                                        text: "含系统级目录 · 清理时请求一次授权",
-                                        icon: "lock.shield.fill",
-                                        tone: .amber
-                                    )
-                                }
+                                .padding(.horizontal, 22)
+                                .padding(.vertical, 10)
                             }
-                            .padding(.horizontal, 22)
-                            .padding(.vertical, 10)
 
                             if hasUserDataSelected && (app.isSensitiveUserDataApp || userDataBytes >= 200_000_000) {
                                 HStack(spacing: 8) {
@@ -429,6 +433,11 @@ struct AppUninstallerView: View {
                 Text("若目标应用正在运行将自动先优雅退出；所有文件均进入系统废纸篓，误删可在「清理审计日志」一键放回原处。")
             }
         }
+        .task {
+            if viewModel.installedApps.isEmpty && !viewModel.isScanningApps {
+                await viewModel.loadInstalledApps()
+            }
+        }
     }
 
     private func shortSortLabel(_ order: AppSortOrder) -> String {
@@ -529,6 +538,18 @@ private struct AppListRowCard: View {
                 PermissionManager.revealInFinder(path: app.bundleURL.path)
             } label: {
                 Label("在访达中查看", systemImage: "folder")
+            }
+            Button {
+                QuickLookPreviewController.copyPathToPasteboard(app.bundleURL.path)
+            } label: {
+                Label("复制应用路径", systemImage: "doc.on.doc")
+            }
+            if !app.bundleIdentifier.isEmpty {
+                Button {
+                    QuickLookPreviewController.copyPathToPasteboard(app.bundleIdentifier)
+                } label: {
+                    Label("复制 Bundle ID", systemImage: "tag")
+                }
             }
             Divider()
             Button {
@@ -649,6 +670,8 @@ private struct MiniSpaceStatBox: View {
                     .font(.system(size: 14, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             Spacer(minLength: 0)
         }
@@ -715,6 +738,28 @@ struct LeftoverRowView: View {
                 .foregroundStyle(AppTheme.textPrimary)
 
             FinderRevealButton(path: item.path, tooltip: "在访达中定位核实该文件")
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button {
+                QuickLookPreviewController.shared.preview(path: item.path)
+            } label: {
+                Label("快速预览 (QuickLook)", systemImage: "eye")
+            }
+            Button {
+                PermissionManager.revealInFinder(path: item.path)
+            } label: {
+                Label("在访达中显示", systemImage: "folder")
+            }
+            Button {
+                QuickLookPreviewController.copyPathToPasteboard(item.path)
+            } label: {
+                Label("复制完整路径", systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button(action: onToggle) {
+                Label(item.isSelected ? "取消勾选" : "勾选待清理", systemImage: item.isSelected ? "minus.circle" : "checkmark.circle")
+            }
         }
     }
 }

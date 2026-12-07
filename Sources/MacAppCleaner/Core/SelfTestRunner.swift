@@ -1924,19 +1924,136 @@ enum SelfTestRunner {
             targetPID: 99999
         )
 
+        // 4. 验证高内存优化建议引擎：内存充裕时不打扰；压力偏高/告急时精准生成建议且强制用户确认防丢数据
+        let dummyIcon = NSImage(size: NSSize(width: 16, height: 16))
+        let mockChrome = MemoryAppConsumer(
+            id: "/Applications/Google Chrome.app",
+            pid: 99999,
+            name: "Google Chrome",
+            bundleIdentifier: "com.google.Chrome",
+            footprintBytes: 4_500_000_000,
+            processCount: 18,
+            icon: dummyIcon
+        )
+        let normalSnap = SystemMemorySnapshot(
+            totalBytes: 17_179_869_184,
+            usedBytes: 8_589_934_592,
+            appMemoryBytes: 5_000_000_000,
+            wiredBytes: 2_500_000_000,
+            compressedBytes: 1_089_934_592,
+            cachedFilesBytes: 2_000_000_000,
+            swapUsedBytes: 0,
+            pressureLevel: .normal,
+            topConsumers: [mockChrome],
+            updatedAt: Date()
+        )
+        let warningSnap = SystemMemorySnapshot(
+            totalBytes: 17_179_869_184,
+            usedBytes: 15_000_000_000,
+            appMemoryBytes: 8_500_000_000,
+            wiredBytes: 2_500_000_000,
+            compressedBytes: 4_000_000_000,
+            cachedFilesBytes: 2_500_000_000,
+            swapUsedBytes: 3_221_225_472,
+            pressureLevel: .warning,
+            topConsumers: [mockChrome],
+            updatedAt: Date()
+        )
+        let smallCacheCriticalSnap = SystemMemorySnapshot(
+            totalBytes: 17_179_869_184,
+            usedBytes: 16_400_000_000,
+            appMemoryBytes: 9_000_000_000,
+            wiredBytes: 3_000_000_000,
+            compressedBytes: 4_400_000_000,
+            cachedFilesBytes: 200_000_000,
+            swapUsedBytes: 5_368_709_120,
+            pressureLevel: .critical,
+            topConsumers: [],
+            updatedAt: Date()
+        )
+
+        let normalPlanNil = MemoryPressureMonitor.buildOptimizationPlan(for: normalSnap, purgeBinaryAvailable: true) == nil
+        let warnPlan = MemoryPressureMonitor.buildOptimizationPlan(for: warningSnap, purgeBinaryAvailable: true)
+        let warnPlanOK: Bool = {
+            guard let plan = warnPlan else { return false }
+            let hasBrowserAdvice = plan.recommendations.contains { $0.id == "top-app-browser" && $0.detail.contains("标签页") }
+            let hasSwapAdvice = plan.recommendations.contains { $0.id == "swap-compression" }
+            let hasPurgeAdvice = plan.canOfferPurgeFileCache && plan.recommendations.contains { $0.id == "purge-file-cache" }
+            let hasConfirmNotice = plan.safetyNotice.contains("确认") && plan.safetyNotice.contains("绝不自动")
+            return hasBrowserAdvice && hasSwapAdvice && hasPurgeAdvice && hasConfirmNotice && plan.suggestedAppCount == 1
+        }()
+        let criticalPlan = MemoryPressureMonitor.buildOptimizationPlan(for: smallCacheCriticalSnap, purgeBinaryAvailable: true)
+        let criticalFallbackOK: Bool = {
+            guard let plan = criticalPlan else { return false }
+            let hasSystemFallback = plan.recommendations.contains { $0.id == "system-only-pressure" }
+            return hasSystemFallback && !plan.canOfferPurgeFileCache && plan.suggestedAppCount == 0
+        }()
+
         let ok = vmValid && levelNormalOK && levelWarnOK && levelCriticalOK
             && blockedCriticalSessions && backgroundDaemonBlocked && selfPIDBlocked && regularThirdPartyAllowed
+            && normalPlanNil && warnPlanOK && criticalFallbackOK
 
         entries.append(
             SafetyCheckEntry(
                 domain: .dynamicFixtures,
-                title: "菜单栏 Mach VM 实时内存压力采样、进程真实足迹聚合与防误退核心会话保护校验",
-                targetDescription: "host_statistics64 + proc_pid_rusage 采样 + Finder/终端/后台守护禁退保护",
-                expectedOutcome: "物理内存与进程足迹精准，核心会话与后台进程 100% 免疫误退",
+                title: "菜单栏 Mach VM 实时内存压力采样、高内存优化建议生成与防误退核心会话保护校验",
+                targetDescription: "host_statistics64 + proc_pid_rusage 采样 + 高内存建议方案 + Finder/终端/后台守护禁退保护",
+                expectedOutcome: "物理内存采样与高内存建议精准，核心会话 100% 免疫误退且全程须用户确认",
                 actualDetail: ok
-                    ? "物理内存 (\(ByteFormatter.string(from: memSnap.usedBytes)) / \(ByteFormatter.string(from: memSnap.totalBytes))) 采样准确，Finder/终端/自身与后台服务 100% 免疫误退"
-                    : "实时内存压力采样或防误退会话保护校验异常",
+                    ? "物理内存 (\(ByteFormatter.string(from: memSnap.usedBytes)) / \(ByteFormatter.string(from: memSnap.totalBytes))) 采样与高内存优化建议引擎精准通过，核心会话 100% 免疫误退"
+                    : "实时内存压力采样、优化建议引擎或防误退会话保护校验异常",
                 passed: ok
+            )
+        )
+
+        // 5. 验证 Darwin CPU 实时采样、增量占用率计算、三色负载分级与高载建议引擎
+        let cpuTicksOK = CPUUsageMonitor.readRawHostCPUTicks() != nil
+        let chipNameOK = !CPUUsageMonitor.queryChipBrandName().isEmpty
+        let prevTicks = RawCPUTicks(user: 1000, system: 500, idle: 8500, nice: 0)
+        let curTicks = RawCPUTicks(user: 1500, system: 700, idle: 8800, nice: 0)
+        let delta = CPUUsageMonitor.computeUsageRatios(previous: prevTicks, current: curTicks)
+        let deltaMathOK = abs(delta.user - 0.5) < 0.001 && abs(delta.system - 0.2) < 0.001 && abs(delta.total - 0.7) < 0.001
+        let cpuLevelsOK = CPUUsageMonitor.evaluateLoadLevel(totalUsageRatio: 0.25, loadAverage1m: 1.2, logicalCoreCount: 8) == .normal
+            && CPUUsageMonitor.evaluateLoadLevel(totalUsageRatio: 0.72, loadAverage1m: 4.0, logicalCoreCount: 8) == .elevated
+            && CPUUsageMonitor.evaluateLoadLevel(totalUsageRatio: 0.91, loadAverage1m: 9.0, logicalCoreCount: 8) == .high
+
+        let highCPUSnap = SystemCPUSnapshot(
+            totalUsageRatio: 0.88,
+            userUsageRatio: 0.70,
+            systemUsageRatio: 0.18,
+            idleUsageRatio: 0.12,
+            logicalCoreCount: 8,
+            loadAverage1m: 6.4,
+            loadAverage5m: 5.1,
+            chipName: "Apple Silicon",
+            loadLevel: .high,
+            topConsumers: [
+                CPUAppConsumer(
+                    id: "/Applications/Google Chrome.app",
+                    pid: 99999,
+                    name: "Google Chrome",
+                    bundleIdentifier: "com.google.Chrome",
+                    cpuPercent: 142.0,
+                    processCount: 12,
+                    icon: dummyIcon
+                )
+            ],
+            updatedAt: Date()
+        )
+        let cpuAdviceOK = CPUUsageMonitor.buildOptimizationAdvice(for: .empty) == nil
+            && (CPUUsageMonitor.buildOptimizationAdvice(for: highCPUSnap)?.detail.contains("Google Chrome") ?? false)
+        let cpuAllOK = cpuTicksOK && chipNameOK && deltaMathOK && cpuLevelsOK && cpuAdviceOK
+
+        entries.append(
+            SafetyCheckEntry(
+                domain: .dynamicFixtures,
+                title: "菜单栏 Darwin CPU 实时时间片增量采样、负载分级与高载提示校验",
+                targetDescription: "HOST_CPU_LOAD_INFO 采样 + 增量占比计算 + 三色负载分级 + 高载只读建议",
+                expectedOutcome: "CPU 指标采集与增量算法精准，高负载仅给只读建议且须确认",
+                actualDetail: cpuAllOK
+                    ? "Darwin CPU 采样 (\(CPUUsageMonitor.queryChipBrandName()) · \(ProcessInfo.processInfo.activeProcessorCount) 核)、增量占比与三色分级全部通过"
+                    : "CPU 实时采样或负载分级计算断言异常",
+                passed: cpuAllOK
             )
         )
     }

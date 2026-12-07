@@ -19,13 +19,15 @@ enum CleanerService {
         return supportDir.appendingPathComponent("cleanup_history.json")
     }
 
-    /// 检测并优雅关闭目标应用进程（严格排除系统核心桌面进程、终端与清理工具自身）
+    /// 检测并优雅关闭目标应用进程（仅发送温和 terminate，绝不静默 forceTerminate 导致未保存文档丢失）
+    /// 返回 true 表示目标进程已全部安全退出（或原本未运行）；返回 false 表示仍有进程拒绝退出（已切至前台供用户保存）
     @MainActor
-    static func terminateRunningAppIfNeeded(_ app: InstalledApp) async {
-        guard !app.isAppleProtected else { return }
+    @discardableResult
+    static func terminateRunningAppIfNeeded(_ app: InstalledApp) async -> Bool {
+        guard !app.isAppleProtected else { return true }
         let targetIDLower = app.bundleIdentifier.lowercased()
         if !targetIDLower.isEmpty && SafetyGuard.protectedRunningProcessBundleIDs.contains(targetIDLower) {
-            return
+            return true
         }
 
         let runningMatches = NSWorkspace.shared.runningApplications.filter { running in
@@ -47,19 +49,29 @@ enum CleanerService {
             return false
         }
 
-        guard !runningMatches.isEmpty else { return }
+        guard !runningMatches.isEmpty else { return true }
 
         for proc in runningMatches {
             _ = proc.terminate()
         }
 
-        try? await Task.sleep(nanoseconds: 900_000_000)
-
-        for proc in runningMatches where !proc.isTerminated {
-            _ = proc.forceTerminate()
+        // 最长温和等待 1.5 秒（每 150ms 轮询一次），一旦进程全部退出立即放行
+        for _ in 0..<10 {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if runningMatches.allSatisfy(\.isTerminated) {
+                return true
+            }
         }
 
-        try? await Task.sleep(nanoseconds: 300_000_000)
+        let remaining = runningMatches.filter { !$0.isTerminated }
+        if remaining.isEmpty {
+            return true
+        }
+        // 切到前台让用户看到未保存文档弹窗，绝不强杀
+        for proc in remaining {
+            _ = proc.activate()
+        }
+        return false
     }
 
     /// 将选中的残留条目全部安全移入废纸篓（双向白名单+黑名单校验，绝不使用 rm -rf）
@@ -162,7 +174,7 @@ enum CleanerService {
         let stamp = Int(Date().timeIntervalSince1970)
 
         var plannedMoves: [(item: LeftoverItem, destPath: String)] = []
-        var shellLines: [String] = []
+        var itemCommands: [String] = []
 
         for (index, item) in items.enumerated() {
             if SafetyGuard.rejectionReason(for: item.url) != nil {
@@ -172,13 +184,14 @@ enum CleanerService {
             let baseName = item.url.lastPathComponent
             let destPath = "\(trashDir)/\(baseName).trashed-\(stamp)-\(index)"
 
+            // 每条项目独立执行，避免单条移动失败通过 && 短路导致后续项目全部被跳过
+            var stepParts: [String] = []
             if item.category == .launchDaemons || item.category == .launchAgents {
-                shellLines.append("/bin/launchctl bootout system \(shellEscape(srcPath)) >/dev/null 2>&1 || true")
+                stepParts.append("/bin/launchctl bootout system \(shellEscape(srcPath)) >/dev/null 2>&1 || true")
             }
-
             // -n 禁止覆盖废纸篓已有同名文件；chown -Rh 强制仅修改符号链接自身而不穿透修改目标系统文件
-            shellLines.append("/bin/mv -n -- \(shellEscape(srcPath)) \(shellEscape(destPath))")
-            shellLines.append("/usr/sbin/chown -Rh \(uid):\(gid) -- \(shellEscape(destPath)) >/dev/null 2>&1 || true")
+            stepParts.append("(/bin/mv -n -- \(shellEscape(srcPath)) \(shellEscape(destPath)) && (/usr/sbin/chown -Rh \(uid):\(gid) -- \(shellEscape(destPath)) >/dev/null 2>&1 || true))")
+            itemCommands.append("(\(stepParts.joined(separator: "; ")))")
             plannedMoves.append((item, destPath))
         }
 
@@ -186,7 +199,7 @@ enum CleanerService {
             return ([], items.map { ($0.path, "未通过系统安全白名单校验") })
         }
 
-        let fullCommand = shellLines.joined(separator: " && ")
+        let fullCommand = itemCommands.joined(separator: "; ") + "; true"
         let adminRes = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: fullCommand)
 
         let fm = FileManager.default
@@ -340,7 +353,7 @@ enum CleanerService {
 
         if !privilegedRestoreQueue.isEmpty && allowAdminPrompt {
             let discardStamp = Int(Date().timeIntervalSince1970)
-            var shellLines: [String] = []
+            var itemCommands: [String] = []
             for (idx, entry) in privilegedRestoreQueue.enumerated() {
                 let srcStd = URL(fileURLWithPath: entry.trashedPath).standardizedFileURL.path
                 let dstStd = URL(fileURLWithPath: entry.originalPath).standardizedFileURL.path
@@ -348,14 +361,15 @@ enum CleanerService {
                 let isUniversalSwap = (entry.category == LeftoverCategory.universalBinaryBackup.rawValue)
                     && dstStd.lowercased().hasSuffix(".app")
 
-                shellLines.append("/bin/mkdir -p -- \(shellEscape(parentStd))")
+                var stepParts: [String] = []
+                stepParts.append("/bin/mkdir -p -- \(shellEscape(parentStd))")
                 if isUniversalSwap && fm.fileExists(atPath: dstStd) {
                     let tempDiscard = "\(trashRootDir)/.thinned-replaced-\(discardStamp)-\(idx).app"
-                    shellLines.append(
+                    stepParts.append(
                         "/bin/mv -f -- \(shellEscape(dstStd)) \(shellEscape(tempDiscard)) && ((/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd)) && (/bin/rm -rf -- \(shellEscape(tempDiscard)) >/dev/null 2>&1 || true)) || (/bin/mv -f -- \(shellEscape(tempDiscard)) \(shellEscape(dstStd)) >/dev/null 2>&1; false))"
                     )
                 } else {
-                    shellLines.append("/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd))")
+                    stepParts.append("/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd))")
                 }
 
                 if dstStd.hasPrefix("/Library/LaunchDaemons/")
@@ -363,11 +377,12 @@ enum CleanerService {
                     || dstStd.hasPrefix("/Library/PrivilegedHelperTools/")
                     || dstStd.hasPrefix("/var/db/receipts/")
                     || dstStd.hasPrefix("/private/var/db/receipts/") {
-                    shellLines.append("/usr/sbin/chown -Rh 0:0 -- \(shellEscape(dstStd)) >/dev/null 2>&1 || true")
+                    stepParts.append("/usr/sbin/chown -Rh 0:0 -- \(shellEscape(dstStd)) >/dev/null 2>&1 || true")
                 }
+                itemCommands.append("(\(stepParts.joined(separator: " && ")))")
             }
 
-            let cmd = shellLines.joined(separator: " && ")
+            let cmd = itemCommands.joined(separator: "; ") + "; true"
             let adminRes = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: cmd)
             let errMsg = adminRes.errorMessage ?? "管理员授权已取消或无写入权限"
 

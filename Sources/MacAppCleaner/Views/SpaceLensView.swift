@@ -77,6 +77,12 @@ private struct DonutArcSegmentShape: Shape {
 /// 第 3 步核心视图：磁盘空间透视雷达（类 DaisyDisk 交互式占比圆环 + 面包屑逐层下钻 + 防呆安全锁）
 struct SpaceLensView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var store: SpaceLensStore
+
+    init(viewModel: AppViewModel) {
+        self.viewModel = viewModel
+        self.store = viewModel.spaceLensStore
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -84,11 +90,11 @@ struct SpaceLensView: View {
                 icon: "chart.pie.fill",
                 iconTone: .accent,
                 title: "磁盘空间透视雷达",
-                subtitle: "可视化透视目录体积占比，逐层下钻揪出「系统数据」与无名大文件夹元凶（受保护目录自动加锁防误删）"
+                subtitle: "圆环逐层下钻定位大文件夹，敏感目录自动加锁"
             ) {
                 HStack(spacing: 10) {
                     Button {
-                        viewModel.pickSpaceLensCustomFolder()
+                        store.pickCustomFolder()
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "folder.badge.plus")
@@ -97,21 +103,21 @@ struct SpaceLensView: View {
                         }
                     }
                     .buttonStyle(SubtleSecondaryButtonStyle())
-                    .disabled(viewModel.isScanningSpaceLens)
+                    .disabled(store.isScanning)
 
                     Button {
                         Task {
-                            await viewModel.runSpaceLensScan()
+                            await store.runScan()
                         }
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 11.5, weight: .semibold))
-                            Text(viewModel.isScanningSpaceLens ? "透视扫描中..." : "重新扫描")
+                            Text(store.isScanning ? "透视扫描中..." : "重新扫描")
                         }
                     }
                     .buttonStyle(BrandPrimaryButtonStyle())
-                    .disabled(viewModel.isScanningSpaceLens)
+                    .disabled(store.isScanning)
                 }
             }
 
@@ -119,16 +125,42 @@ struct SpaceLensView: View {
             presetSelectorStrip
 
             // 主体内容区
-            if viewModel.isScanningSpaceLens {
+            if store.isScanning {
                 scanningProgressPlaceholder
-            } else if let currentFolder = viewModel.currentSpaceLensFolder {
+            } else if let currentFolder = store.currentFolder {
                 VStack(spacing: 0) {
                     breadcrumbNavigationBar(currentFolder: currentFolder)
+
+                    if store.skippedTCCProtected && !viewModel.hasFullDiskAccess {
+                        HStack(spacing: 10) {
+                            Image(systemName: "shield.lefthalf.filled")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AppTheme.ochre)
+                            Text("为避免系统连续弹窗，已自动跳过桌面/文稿/下载/日历等隐私目录；授予「完全磁盘访问权限」后即可完整透视。")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 8)
+                            Button("一键去授权") {
+                                PermissionManager.openFullDiskAccessSettings()
+                            }
+                            .buttonStyle(SubtleSecondaryButtonStyle())
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 7)
+                        .background(AppTheme.ochre.opacity(0.08))
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(AppTheme.ochre.opacity(0.18))
+                                .frame(height: 1)
+                        }
+                    }
 
                     HStack(alignment: .top, spacing: 18) {
                         // 左栏：交互式圆环占比雷达 + 小白中文智能目录解读卡
                         leftRadarAndAdvisorColumn(currentFolder: currentFolder)
-                            .frame(width: 332)
+                            .frame(width: 312)
 
                         // 右栏：按体积降序排列的子目录与大文件列表（点击文件夹即下钻一层）
                         rightProportionalChildrenList(currentFolder: currentFolder)
@@ -144,28 +176,29 @@ struct SpaceLensView: View {
         .background(AppTheme.canvasBackground)
         .confirmationDialog(
             "确认将该空间透视条目移入废纸篓？",
-            isPresented: $viewModel.showSpaceLensTrashConfirm,
+            isPresented: $store.showTrashConfirm,
             titleVisibility: .visible
         ) {
-            if let pending = viewModel.pendingSpaceLensTrashNode {
+            if let pending = store.pendingTrashNode {
                 Button("安全移入废纸篓（\(ByteFormatter.string(from: pending.sizeBytes))）", role: .destructive) {
                     Task {
-                        await viewModel.executeSpaceLensNodeTrash()
+                        await store.executeTrash()
                     }
                 }
             }
             Button("取消", role: .cancel) {
-                viewModel.pendingSpaceLensTrashNode = nil
+                store.pendingTrashNode = nil
             }
         } message: {
-            if let pending = viewModel.pendingSpaceLensTrashNode {
+            if let pending = store.pendingTrashNode {
                 let eligibility = SpaceLensScanner.trashEligibility(for: pending)
                 Text("目标：\(pending.name)\n路径：\(pending.path)\n\n\(eligibility.explanation)")
             }
         }
         .task {
-            if viewModel.spaceLensRootNode == nil && !viewModel.isScanningSpaceLens {
-                await viewModel.runSpaceLensScan()
+            // 仅在已获得完全磁盘访问权限时才自动起扫，避免未授权时切入页面瞬间触发一连串系统权限弹窗
+            if viewModel.hasFullDiskAccess && store.rootNode == nil && !store.isScanning {
+                await store.runScan()
             }
         }
     }
@@ -177,54 +210,60 @@ struct SpaceLensView: View {
             Text("透视范围：")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(AppTheme.textSecondary)
+                .fixedSize()
 
-            ForEach([SpaceLensPreset.userHome, .userLibrary, .downloads, .applications], id: \.id) { preset in
-                let selected = (viewModel.spaceLensPreset == preset)
-                Button {
-                    viewModel.selectSpaceLensPreset(preset)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: preset.icon)
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(preset.rawValue)
-                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach([SpaceLensPreset.userHome, .userLibrary, .downloads, .applications], id: \.id) { preset in
+                        let selected = (store.preset == preset)
+                        Button {
+                            store.selectPreset(preset)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: preset.icon)
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(preset.rawValue)
+                                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .foregroundStyle(selected ? AppTheme.brand : AppTheme.textSecondary)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(selected ? AppTheme.selectedCardSurface : AppTheme.cardSurface)
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(selected ? AppTheme.brand.opacity(0.28) : AppTheme.borderSubtle, lineWidth: 1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.isScanning)
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .foregroundStyle(selected ? AppTheme.brand : AppTheme.textSecondary)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(selected ? AppTheme.selectedCardSurface : AppTheme.cardSurface)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(selected ? AppTheme.brand.opacity(0.28) : AppTheme.borderSubtle, lineWidth: 1)
+
+                    if store.preset == .custom, let customURL = store.customURL {
+                        HStack(spacing: 5) {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("自定义：\(customURL.lastPathComponent)")
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(AppTheme.brand)
+                        .background(AppTheme.selectedCardSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(AppTheme.brand.opacity(0.28), lineWidth: 1)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                 }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isScanningSpaceLens)
             }
-
-            if viewModel.spaceLensPreset == .custom, let customURL = viewModel.spaceLensCustomURL {
-                HStack(spacing: 5) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("自定义：\(customURL.lastPathComponent)")
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .foregroundStyle(AppTheme.brand)
-                .background(AppTheme.selectedCardSurface)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(AppTheme.brand.opacity(0.28), lineWidth: 1)
-                }
-            }
-
-            Spacer()
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 10)
@@ -239,12 +278,12 @@ struct SpaceLensView: View {
     // MARK: - 面包屑层级导航条
 
     private func breadcrumbNavigationBar(currentFolder: SpaceLensNode) -> some View {
-        let crumbs = viewModel.spaceLensBreadcrumbNodes
+        let crumbs = store.breadcrumbNodes
         let canStepUp = crumbs.count > 1
 
         return HStack(spacing: 10) {
             Button {
-                viewModel.stepUpSpaceLensParent()
+                store.stepUpParent()
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left")
@@ -273,7 +312,7 @@ struct SpaceLensView: View {
                         let isLast = (idx == crumbs.count - 1)
                         Button {
                             if !isLast {
-                                viewModel.navigateSpaceLensBreadcrumb(toIndex: idx)
+                                store.navigateBreadcrumb(toIndex: idx)
                             }
                         } label: {
                             HStack(spacing: 5) {
@@ -306,7 +345,7 @@ struct SpaceLensView: View {
 
             Spacer()
 
-            if viewModel.isDrillingSpaceLensSubfolder {
+            if store.isDrillingSubfolder {
                 ProgressView()
                     .controlSize(.small)
             }
@@ -333,7 +372,7 @@ struct SpaceLensView: View {
 
     private func leftRadarAndAdvisorColumn(currentFolder: SpaceLensNode) -> some View {
         let slices = buildDonutSlices(for: currentFolder)
-        let focusedNode = viewModel.focusedSpaceLensNode ?? currentFolder
+        let focusedNode = store.focusedNode ?? currentFolder
         let focusedShare: Double = {
             guard currentFolder.sizeBytes > 0, focusedNode.id != currentFolder.id else { return 1.0 }
             return min(1.0, max(0.0, Double(focusedNode.sizeBytes) / Double(currentFolder.sizeBytes)))
@@ -379,10 +418,10 @@ struct SpaceLensView: View {
                         )
                         .onTapGesture {
                             if let target = slice.node {
-                                if viewModel.spaceLensFocusedNodeID == target.id && target.isNavigableDirectory {
-                                    viewModel.drillIntoSpaceLensNode(target)
+                                if store.focusedNodeID == target.id && target.isNavigableDirectory {
+                                    store.drillInto(target)
                                 } else {
-                                    viewModel.spaceLensFocusedNodeID = target.id
+                                    store.focusedNodeID = target.id
                                 }
                             }
                         }
@@ -410,7 +449,7 @@ struct SpaceLensView: View {
 
                         if focusedNode.id != currentFolder.id && focusedNode.isNavigableDirectory {
                             Button {
-                                viewModel.drillIntoSpaceLensNode(focusedNode)
+                                store.drillInto(focusedNode)
                             } label: {
                                 Text("下钻进入 ▸")
                                     .font(.system(size: 10.5, weight: .semibold))
@@ -527,7 +566,7 @@ struct SpaceLensView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(children.enumerated()), id: \.element.id) { idx, item in
                             let color = rowSliceColor(index: idx, kind: item.kind)
-                            let isFocused = (viewModel.spaceLensFocusedNodeID == item.id)
+                            let isFocused = (store.focusedNodeID == item.id)
 
                             SpaceLensItemRow(
                                 node: item,
@@ -535,13 +574,13 @@ struct SpaceLensView: View {
                                 barColor: color,
                                 isFocused: isFocused,
                                 onSelectFocus: {
-                                    viewModel.spaceLensFocusedNodeID = item.id
+                                    store.focusedNodeID = item.id
                                 },
                                 onDrillDown: {
-                                    viewModel.drillIntoSpaceLensNode(item)
+                                    store.drillInto(item)
                                 },
                                 onRequestTrash: {
-                                    viewModel.requestTrashSpaceLensNode(item)
+                                    store.requestTrash(item)
                                 }
                             )
 
@@ -576,8 +615,8 @@ struct SpaceLensView: View {
                 .font(.system(size: 15, weight: .bold, design: .rounded))
                 .foregroundStyle(AppTheme.textPrimary)
 
-            if viewModel.spaceLensProgressFiles > 0 {
-                Text("已物理测算 \(viewModel.spaceLensProgressFiles.formatted()) 个文件  ·  累计发现 \(ByteFormatter.string(from: viewModel.spaceLensProgressBytes))")
+            if store.progressFiles > 0 {
+                Text("已物理测算 \(store.progressFiles.formatted()) 个文件  ·  累计发现 \(ByteFormatter.string(from: store.progressBytes))")
                     .font(.system(size: 12.5, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(AppTheme.brand)
@@ -586,12 +625,18 @@ struct SpaceLensView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.textSecondary)
             }
+
+            Button("停止扫描") {
+                store.cancelScan()
+            }
+            .buttonStyle(SubtleSecondaryButtonStyle())
+            .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var initialEmptyGuideView: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             ZStack {
                 Circle()
                     .fill(AppTheme.brand.opacity(0.11))
@@ -602,21 +647,62 @@ struct SpaceLensView: View {
             }
 
             Text("一键透视硬盘到底被谁占满了")
-                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .font(.system(size: 16.5, weight: .bold, design: .rounded))
                 .foregroundStyle(AppTheme.textPrimary)
 
-            Text("点击上方预设范围或「重新扫描」，即可逐层下钻查看每个文件夹与大文件的真实占比。")
-                .font(.system(size: 12.5))
-                .foregroundStyle(AppTheme.textSecondary)
-
-            Button("开始透视扫描") {
-                Task {
-                    await viewModel.runSpaceLensScan()
+            if !viewModel.hasFullDiskAccess {
+                VStack(spacing: 8) {
+                    Text("当前尚未开启「完全磁盘访问权限」")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppTheme.ochre)
+                    Text("为了避免 macOS 连续弹出桌面、文稿、下载、日历等隐私验证框，你可以直接「免授权零弹窗扫描」（自动跳过受保护隐私目录），或前往系统设置一次授权以透视 100% 完整空间。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(maxWidth: 460)
+                .padding(14)
+                .background(AppTheme.ochre.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(AppTheme.ochre.opacity(0.22), lineWidth: 1)
+                }
+
+                HStack(spacing: 10) {
+                    Button("开始安全透视（零弹窗）") {
+                        Task {
+                            await store.runScan()
+                        }
+                    }
+                    .buttonStyle(BrandPrimaryButtonStyle())
+
+                    Button("去系统设置一键授权") {
+                        PermissionManager.openFullDiskAccessSettings()
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+
+                    Button("定位本应用") {
+                        PermissionManager.revealCurrentApplicationInFinder()
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+                }
+            } else {
+                Text("点击上方预设范围或下方按钮，即可逐层下钻查看每个文件夹与大文件的真实占比。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(AppTheme.textSecondary)
+
+                Button("开始透视扫描") {
+                    Task {
+                        await store.runScan()
+                    }
+                }
+                .buttonStyle(BrandPrimaryButtonStyle())
+                .padding(.top, 4)
             }
-            .buttonStyle(BrandPrimaryButtonStyle())
-            .padding(.top, 4)
         }
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -767,6 +853,10 @@ private struct SpaceLensItemRow: View {
                     .buttonStyle(.plain)
                 }
 
+                if node.kind == .file || node.kind == .package {
+                    QuickLookPreviewButton(path: node.path, tooltip: "快速预览该条目")
+                }
+
                 if node.kind != .aggregatedOthers {
                     FinderRevealButton(path: node.path)
                 }
@@ -802,6 +892,38 @@ private struct SpaceLensItemRow: View {
                 onSelectFocus()
             }
         }
+        .contextMenu {
+            if node.kind != .aggregatedOthers {
+                if node.isNavigableDirectory {
+                    Button(action: onDrillDown) {
+                        Label("下钻进入目录", systemImage: "arrow.down.right.circle")
+                    }
+                }
+                if node.kind == .file || node.kind == .package {
+                    Button {
+                        QuickLookPreviewController.shared.preview(path: node.path)
+                    } label: {
+                        Label("快速预览 (QuickLook)", systemImage: "eye")
+                    }
+                }
+                Button {
+                    PermissionManager.revealInFinder(path: node.path)
+                } label: {
+                    Label("在访达中显示", systemImage: "folder")
+                }
+                Button {
+                    QuickLookPreviewController.copyPathToPasteboard(node.path)
+                } label: {
+                    Label("复制完整路径", systemImage: "doc.on.doc")
+                }
+                if eligibility.canTrash {
+                    Divider()
+                    Button(role: .destructive, action: onRequestTrash) {
+                        Label("安全移入废纸篓", systemImage: "trash")
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -816,11 +938,11 @@ private struct SpaceLensItemRow: View {
                     .foregroundStyle(barColor)
             }
         case .package:
-            Image(nsImage: NSWorkspace.shared.icon(forFile: node.path))
+            Image(nsImage: FileIconCache.shared.icon(forPath: node.path, isPackage: true))
                 .resizable()
                 .aspectRatio(contentMode: .fit)
         case .file:
-            Image(nsImage: NSWorkspace.shared.icon(forFile: node.path))
+            Image(nsImage: FileIconCache.shared.icon(forPath: node.path, isPackage: false))
                 .resizable()
                 .aspectRatio(contentMode: .fit)
         case .aggregatedOthers:

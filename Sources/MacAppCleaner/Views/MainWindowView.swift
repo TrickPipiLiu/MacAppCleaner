@@ -6,12 +6,12 @@ struct MainWindowView: View {
     @ObservedObject var loginItemManager: LoginItemManager
     @Environment(\.openWindow) private var openWindow
 
-    private let primarySections: [SidebarSection] = [
-        .smartCare, .uninstaller, .universalThinning, .systemJunk, .spaceLens, .largeAndDuplicates, .developerCaches, .orphans
+    private let cleanupHubs: [SidebarNavHub] = [
+        .smartCare, .appManagement, .junkAndRemnants, .spaceAnalysis, .developerCaches
     ]
 
-    private let guardianSections: [SidebarSection] = [
-        .systemToolbox, .daemonsAndReceipts, .trashMonitor, .safetyAudit, .history
+    private let systemHubs: [SidebarNavHub] = [
+        .systemToolbox, .guardianCenter
     ]
 
     var body: some View {
@@ -61,27 +61,15 @@ struct MainWindowView: View {
                         .frame(height: 1)
                 }
 
-                // 中部纯净单色调分组导航菜单（告别杂乱彩虹图标，选中态统一皇家靛蓝胶囊）
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        SidebarGroupBlock(
-                            groupTitle: "空间深度清理",
-                            sections: primarySections,
-                            selectedSection: viewModel.selectedSection
-                        ) { chosen in
-                            viewModel.selectedSection = chosen
-                        }
-
-                        SidebarGroupBlock(
-                            groupTitle: "系统守护与安全审计",
-                            sections: guardianSections,
-                            selectedSection: viewModel.selectedSection
-                        ) { chosen in
-                            viewModel.selectedSection = chosen
-                        }
+                // 中部 7 大聚合主导航（隔离悬停状态到独立子视图，零主窗口重绘、零 Color.clear 暗闪、零行间死区）
+                SidebarNavigationColumn(
+                    cleanupHubs: cleanupHubs,
+                    systemHubs: systemHubs,
+                    selectedSection: viewModel.selectedSection
+                ) { chosen in
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                        viewModel.selectedSection = chosen
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 16)
                 }
 
                 Spacer(minLength: 8)
@@ -183,11 +171,6 @@ struct MainWindowView: View {
             openWindow(id: "main-window")
             AppDelegate.shared?.showMainConsoleWindow()
         }
-        .task {
-            if viewModel.installedApps.isEmpty {
-                await viewModel.loadInstalledApps()
-            }
-        }
     }
 }
 
@@ -235,58 +218,318 @@ private struct AppDropTargetOverlayView: View {
     }
 }
 
-private struct SidebarGroupBlock: View {
-    let groupTitle: String
-    let sections: [SidebarSection]
+/// 将 13 个底层功能模块收敛为 7 个高辨识度一级侧边栏入口，降低小白认知负担且 680pt 高度一屏看全
+private enum SidebarNavHub: String, Identifiable {
+    case smartCare = "一键安全体检"
+    case appManagement = "应用管理"
+    case junkAndRemnants = "垃圾与残留"
+    case spaceAnalysis = "空间透视与去重"
+    case developerCaches = "开发者专清"
+    case systemToolbox = "实用急救箱"
+    case guardianCenter = "守护与安全中心"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .smartCare: return "bolt.heart.fill"
+        case .appManagement: return "square.grid.2x2.fill"
+        case .junkAndRemnants: return "wand.and.stars"
+        case .spaceAnalysis: return "chart.pie.fill"
+        case .developerCaches: return "wrench.and.screwdriver.fill"
+        case .systemToolbox: return "cross.case.fill"
+        case .guardianCenter: return "checkmark.shield.fill"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .smartCare: return "纯安全缓存一键总览"
+        case .appManagement: return "连根卸载 · 架构瘦身"
+        case .junkAndRemnants: return "日常垃圾 · 孤儿 · 服务"
+        case .spaceAnalysis: return "占比雷达 · 大文件去重"
+        case .developerCaches: return "包缓存 · 工程 · AI 模型"
+        case .systemToolbox: return "本地快照 · 系统急救"
+        case .guardianCenter: return "菜单栏 · 白名单 · 日志"
+        }
+    }
+
+    var children: [SidebarSection] {
+        switch self {
+        case .smartCare: return [.smartCare]
+        case .appManagement: return [.uninstaller, .universalThinning]
+        case .junkAndRemnants: return [.systemJunk, .orphans, .daemonsAndReceipts]
+        case .spaceAnalysis: return [.spaceLens, .largeAndDuplicates]
+        case .developerCaches: return [.developerCaches]
+        case .systemToolbox: return [.systemToolbox]
+        case .guardianCenter: return [.trashMonitor, .safetyAudit, .history]
+        }
+    }
+
+    var primarySection: SidebarSection {
+        children.first ?? .smartCare
+    }
+
+    func contains(_ section: SidebarSection) -> Bool {
+        children.contains(section)
+    }
+
+    static func shortLabel(for section: SidebarSection) -> String {
+        switch section {
+        case .uninstaller: return "应用连根卸载"
+        case .universalThinning: return "应用架构瘦身"
+        case .systemJunk: return "日常垃圾清理"
+        case .orphans: return "孤儿残留清理"
+        case .daemonsAndReceipts: return "后台服务与收据"
+        case .spaceLens: return "磁盘空间透视"
+        case .largeAndDuplicates: return "大文件与重复去重"
+        case .trashMonitor: return "菜单栏与废纸篓"
+        case .safetyAudit: return "安全边界与白名单"
+        case .history: return "清理审计日志"
+        default: return section.rawValue
+        }
+    }
+}
+
+/// 侧边栏单点原子悬停协调器：确保鼠标在组间与组内快速滑过时永不出现双高亮、闪烁或滞留
+private final class SidebarHoverCoordinator: ObservableObject {
+    enum Target: Equatable {
+        case hub(SidebarNavHub)
+        case child(SidebarSection)
+    }
+
+    @Published var current: Target? = nil
+
+    func setHovered(_ target: Target, isInside: Bool) {
+        if isInside {
+            if current != target {
+                current = target
+            }
+        } else if current == target {
+            current = nil
+        }
+    }
+
+    func clearAll() {
+        if current != nil {
+            current = nil
+        }
+    }
+}
+
+/// 独立侧边栏导航列容器：将悬停状态完全隔离在侧边栏内部，绝不触发右侧主内容区重绘
+private struct SidebarNavigationColumn: View {
+    let cleanupHubs: [SidebarNavHub]
+    let systemHubs: [SidebarNavHub]
     let selectedSection: SidebarSection
+    let onSelect: (SidebarSection) -> Void
+    @StateObject private var hoverCoordinator = SidebarHoverCoordinator()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                SidebarHubGroupBlock(
+                    groupTitle: "空间深度清理",
+                    hubs: cleanupHubs,
+                    selectedSection: selectedSection,
+                    hoverCoordinator: hoverCoordinator,
+                    onSelect: onSelect
+                )
+
+                SidebarHubGroupBlock(
+                    groupTitle: "系统急救与守护",
+                    hubs: systemHubs,
+                    selectedSection: selectedSection,
+                    hoverCoordinator: hoverCoordinator,
+                    onSelect: onSelect
+                )
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+        }
+        .onHover { inside in
+            if !inside {
+                hoverCoordinator.clearAll()
+            }
+        }
+    }
+}
+
+private struct SidebarHubGroupBlock: View {
+    let groupTitle: String
+    let hubs: [SidebarNavHub]
+    let selectedSection: SidebarSection
+    @ObservedObject var hoverCoordinator: SidebarHoverCoordinator
     let onSelect: (SidebarSection) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             Text(groupTitle)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(AppTheme.textTertiary)
                 .padding(.horizontal, 10)
-                .padding(.bottom, 2)
+                .padding(.bottom, 5)
 
-            ForEach(sections) { section in
-                let isSelected = (selectedSection == section)
-                Button {
-                    onSelect(section)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: section.icon)
-                            .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? AppTheme.brand : AppTheme.textSecondary)
-                            .frame(width: 22)
+            ForEach(hubs) { hub in
+                let isHubActive = hub.contains(selectedSection)
+                let hasSubPages = hub.children.count > 1
+                let isExpanded = isHubActive && hasSubPages
+                let isHubHovered = (hoverCoordinator.current == .hub(hub))
+                let showLeafSelected = isHubActive && !hasSubPages
+                let showHubHover = isHubHovered && !showLeafSelected && !isExpanded
 
-                        VStack(alignment: .leading, spacing: 1.5) {
-                            Text(section.rawValue)
-                                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? AppTheme.brand : AppTheme.textPrimary)
-                            Text(section.subtitle)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(isSelected ? AppTheme.brand.opacity(0.80) : AppTheme.textTertiary)
-                                .lineLimit(1)
+                VStack(alignment: .leading, spacing: 0) {
+                    // 顶部主分组行（外层零死区 spacing: 0，视觉留白放在点击区域内部，连续滑过无缝衔接）
+                    Button {
+                        if !isHubActive {
+                            onSelect(hub.primarySection)
+                        } else if hasSubPages {
+                            if let curIdx = hub.children.firstIndex(of: selectedSection) {
+                                let nextIdx = (curIdx + 1) % hub.children.count
+                                onSelect(hub.children[nextIdx])
+                            }
                         }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: hub.icon)
+                                .font(.system(size: 13.5, weight: isHubActive ? .semibold : .medium))
+                                .foregroundStyle(
+                                    isHubActive
+                                        ? AppTheme.brand
+                                        : (isHubHovered ? AppTheme.textPrimary : AppTheme.textSecondary)
+                                )
+                                .frame(width: 20)
 
-                        Spacer(minLength: 0)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(hub.rawValue)
+                                    .font(.system(size: 13, weight: isHubActive ? .semibold : .medium))
+                                    .foregroundStyle(isHubActive ? AppTheme.brand : AppTheme.textPrimary)
+                                    .lineLimit(1)
+                                Text(hub.subtitle)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(
+                                        isHubActive
+                                            ? AppTheme.brand.opacity(0.76)
+                                            : (isHubHovered ? AppTheme.textSecondary : AppTheme.textTertiary)
+                                    )
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            if hasSubPages {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(
+                                        isHubActive
+                                            ? AppTheme.brand.opacity(0.85)
+                                            : (isHubHovered ? AppTheme.textSecondary : AppTheme.textTertiary.opacity(0.65))
+                                    )
+                                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background {
+                            // 严禁使用 Color.clear 做插值（rgba(0,0,0,0) 过渡会产生暗灰闪烁），改为同色双层纯 opacity
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(AppTheme.subtleFill)
+                                    .opacity(showHubHover ? 0.85 : 0.0)
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(AppTheme.selectedCardSurface)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .strokeBorder(AppTheme.brand.opacity(0.18), lineWidth: 1)
+                                    }
+                                    .opacity(showLeafSelected ? 1.0 : 0.0)
+                            }
+                        }
+                        .padding(.vertical, 1.5)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background {
-                        if isSelected {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(AppTheme.selectedCardSurface)
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .strokeBorder(AppTheme.brand.opacity(0.18), lineWidth: 1)
+                    .buttonStyle(.plain)
+                    .onHover { inside in
+                        hoverCoordinator.setHovered(.hub(hub), isInside: inside)
+                    }
+
+                    // 组内子项：带左侧树状引导轨，同色纯 opacity 悬停，零闪烁
+                    if isExpanded {
+                        HStack(spacing: 0) {
+                            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                .fill(AppTheme.brand.opacity(0.22))
+                                .frame(width: 1.5)
+                                .padding(.leading, 19)
+                                .padding(.vertical, 5)
+
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(hub.children) { child in
+                                    let isChildSelected = (selectedSection == child)
+                                    let isChildHovered = (hoverCoordinator.current == .child(child))
+                                    let showChildHover = isChildHovered && !isChildSelected
+
+                                    Button {
+                                        onSelect(child)
+                                    } label: {
+                                        HStack(spacing: 7) {
+                                            Circle()
+                                                .fill(
+                                                    isChildSelected
+                                                        ? AppTheme.brand
+                                                        : (isChildHovered ? AppTheme.brand.opacity(0.55) : AppTheme.textTertiary.opacity(0.40))
+                                                )
+                                                .frame(width: isChildSelected ? 5.5 : 4.5, height: isChildSelected ? 5.5 : 4.5)
+
+                                            Text(SidebarNavHub.shortLabel(for: child))
+                                                .font(.system(size: 12, weight: isChildSelected ? .semibold : .medium))
+                                                .foregroundStyle(
+                                                    isChildSelected
+                                                        ? AppTheme.brand
+                                                        : (isChildHovered ? AppTheme.textPrimary : AppTheme.textSecondary)
+                                                )
+                                                .lineLimit(1)
+
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5.5)
+                                        .background {
+                                            ZStack {
+                                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                    .fill(AppTheme.subtleFill)
+                                                    .opacity(showChildHover ? 0.85 : 0.0)
+                                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                    .fill(AppTheme.selectedCardSurface)
+                                                    .opacity(isChildSelected ? 1.0 : 0.0)
+                                            }
+                                        }
+                                        .padding(.vertical, 1)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onHover { inside in
+                                        hoverCoordinator.setHovered(.child(child), isInside: inside)
+                                    }
                                 }
+                            }
+                            .padding(.leading, 8)
+                            .padding(.trailing, 5)
                         }
+                        .padding(.bottom, 5)
+                        .transition(.opacity)
                     }
-                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .background {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(AppTheme.cardSurface)
+                        .opacity(isExpanded ? 0.72 : 0.0)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(AppTheme.borderSubtle, lineWidth: 1)
+                                .opacity(isExpanded ? 1.0 : 0.0)
+                        }
+                }
+                .padding(.vertical, isExpanded ? 1.5 : 0)
             }
         }
     }
@@ -307,14 +550,16 @@ private struct FullDiskAccessBanner: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(AppTheme.textPrimary)
                 .lineLimit(1)
-
-            Spacer()
+                .truncationMode(.tail)
+                .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(0)
 
             Button("定位本应用", action: onRevealApp)
                 .buttonStyle(SubtleSecondaryButtonStyle())
 
             Button("打开系统设置授权", action: onOpenSettings)
                 .buttonStyle(BrandPrimaryButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
 
             Button(action: onRecheck) {
                 Image(systemName: "arrow.clockwise")
@@ -336,9 +581,54 @@ private struct FullDiskAccessBanner: View {
     }
 }
 
+private final class ToastAutoDismissController: ObservableObject {
+    @Published var isHovering: Bool = false
+    private var timer: Timer?
+    private var elapsedSeconds: TimeInterval = 0
+    private var durationSeconds: TimeInterval = 6.0
+    private var activeBannerID: UUID?
+    private var dismissHandler: (() -> Void)?
+
+    func arm(bannerID: UUID, isWarning: Bool, onDismiss: @escaping () -> Void) {
+        if activeBannerID == bannerID, timer != nil {
+            dismissHandler = onDismiss
+            return
+        }
+        invalidate()
+        activeBannerID = bannerID
+        elapsedSeconds = 0
+        durationSeconds = isWarning ? 10.0 : 6.0
+        dismissHandler = onDismiss
+
+        let newTimer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if self.isHovering { return }
+            self.elapsedSeconds += 0.25
+            if self.elapsedSeconds >= self.durationSeconds {
+                let handler = self.dismissHandler
+                self.invalidate()
+                handler?()
+            }
+        }
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
+    }
+
+    func invalidate() {
+        timer?.invalidate()
+        timer = nil
+        dismissHandler = nil
+    }
+
+    deinit {
+        timer?.invalidate()
+    }
+}
+
 private struct CleanupStatusToast: View {
     let banner: StatusBanner
     let onDismiss: () -> Void
+    @StateObject private var autoDismiss = ToastAutoDismissController()
 
     var body: some View {
         let toneColor = banner.isWarning ? AppTheme.ochre : AppTheme.sage
@@ -360,12 +650,19 @@ private struct CleanupStatusToast: View {
             }
             .buttonStyle(SubtleSecondaryButtonStyle())
 
-            Button(action: onDismiss) {
+            Button {
+                autoDismiss.invalidate()
+                onDismiss()
+            } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(AppTheme.textTertiary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help("关闭通知（鼠标悬停可暂停自动消失）")
+            .accessibilityLabel("关闭通知")
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 9)
@@ -374,6 +671,18 @@ private struct CleanupStatusToast: View {
             Rectangle()
                 .fill(toneColor.opacity(0.20))
                 .frame(height: 1)
+        }
+        .onHover { inside in
+            autoDismiss.isHovering = inside
+        }
+        .onAppear {
+            autoDismiss.arm(bannerID: banner.id, isWarning: banner.isWarning, onDismiss: onDismiss)
+        }
+        .onChange(of: banner.id) { _, newID in
+            autoDismiss.arm(bannerID: newID, isWarning: banner.isWarning, onDismiss: onDismiss)
+        }
+        .onDisappear {
+            autoDismiss.invalidate()
         }
     }
 }

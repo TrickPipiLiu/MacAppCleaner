@@ -18,7 +18,7 @@ struct UniversalThinningView: View {
                 icon: "cpu.fill",
                 iconTone: .accent,
                 title: "应用架构无损瘦身",
-                subtitle: "本机芯片 \(hostArch.chipDisplayName) · 剥离第三方应用内无用的 \(hostArch.redundantArchDisplayName) 指令集切片（强制生成废纸篓原版备份支持秒级还原）"
+                subtitle: "本机 \(hostArch.chipDisplayName) · 剥离冗余 \(hostArch.redundantArchDisplayName) 切片（自动备份可还原）"
             ) {
                 HStack(spacing: 10) {
                     ModernSearchField(
@@ -74,25 +74,31 @@ struct UniversalThinningView: View {
             .padding(.bottom, 12)
 
             // 筛选栏与强制备份安全兜底说明
-            HStack(spacing: 12) {
-                SegmentedTabStrip(
-                    items: UniversalThinFilterMode.allCases,
-                    selection: $viewModel.universalFilterMode,
-                    titleProvider: { $0.rawValue }
-                )
+            HStack(spacing: 10) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        SegmentedTabStrip(
+                            items: UniversalThinFilterMode.allCases,
+                            selection: $viewModel.universalFilterMode,
+                            titleProvider: { $0.rawValue }
+                        )
 
-                Spacer()
+                        StatusTagPill(
+                            text: "APFS 原版备份已开启",
+                            icon: "checkmark.shield.fill",
+                            tone: .emerald
+                        )
+                        .help("瘦身前强制通过 APFS 零拷贝备份原版 .app 至废纸篓，随时可一键还原")
+                    }
+                }
 
-                StatusTagPill(
-                    text: "APFS 原版备份保护已强制开启 · 随时可一键还原",
-                    icon: "checkmark.shield.fill",
-                    tone: .emerald
-                )
+                Spacer(minLength: 6)
 
-                Button("推荐勾选纯原生应用") {
+                Button("推荐勾选") {
                     viewModel.selectRecommendedUniversalApps()
                 }
                 .buttonStyle(SubtleSecondaryButtonStyle())
+                .help("推荐勾选纯原生可安全瘦身应用")
 
                 Button("全不选") {
                     viewModel.deselectAllUniversalApps()
@@ -209,53 +215,57 @@ private struct UniversalCandidateCardRow: View {
                         .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(AppTheme.textPrimary)
                         .lineLimit(1)
+                        .layoutPriority(1)
 
                     Text("v\(candidate.app.version)")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(AppTheme.textTertiary)
                         .lineLimit(1)
+                        .fixedSize()
 
-                    if candidate.immunity == .appStoreProtected {
-                        StatusTagPill(
-                            text: "App Store 签名保护 · 自动豁免",
-                            icon: "lock.shield.fill",
-                            tone: .emerald
-                        )
-                    } else {
-                        StatusTagPill(
-                            text: "\(candidate.binaryEntries.count) 个双架构组件",
-                            tone: .accent
-                        )
-                        if candidate.skippedRawSealedCount > 0 {
-                            StatusTagPill(
-                                text: "已避让 \(candidate.skippedRawSealedCount) 个封签文件",
-                                tone: .slate
-                            )
-                        }
-                        if candidate.hasSelfCheckRuntimeHint {
-                            StatusTagPill(
-                                text: "Electron/CEF 框架 · 建议单独测试",
-                                icon: "exclamationmark.circle.fill",
-                                tone: .amber
-                            )
-                        }
-                        if candidate.isRunning {
-                            StatusTagPill(
-                                text: "运行中（执行时将自动优雅退出）",
-                                icon: "bolt.fill",
-                                tone: .amber
-                            )
-                        }
-                        if candidate.requiresAdmin {
-                            StatusTagPill(
-                                text: "需管理员密码",
-                                icon: "key.fill",
-                                tone: .slate
-                            )
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            if candidate.immunity == .appStoreProtected {
+                                StatusTagPill(
+                                    text: "App Store 签名保护 · 自动豁免",
+                                    icon: "lock.shield.fill",
+                                    tone: .emerald
+                                )
+                            } else {
+                                StatusTagPill(
+                                    text: "\(candidate.binaryEntries.count) 个双架构组件",
+                                    tone: .accent
+                                )
+                                if candidate.skippedRawSealedCount > 0 {
+                                    StatusTagPill(
+                                        text: "已避让 \(candidate.skippedRawSealedCount) 个封签文件",
+                                        tone: .slate
+                                    )
+                                }
+                                if candidate.hasSelfCheckRuntimeHint {
+                                    StatusTagPill(
+                                        text: "Electron/CEF · 建议单独测试",
+                                        icon: "exclamationmark.circle.fill",
+                                        tone: .amber
+                                    )
+                                }
+                                if candidate.isRunning {
+                                    StatusTagPill(
+                                        text: "运行中 · 将自动优雅退出",
+                                        icon: "bolt.fill",
+                                        tone: .amber
+                                    )
+                                }
+                                if candidate.requiresAdmin {
+                                    StatusTagPill(
+                                        text: "需管理员密码",
+                                        icon: "key.fill",
+                                        tone: .slate
+                                    )
+                                }
+                            }
                         }
                     }
-
-                    Spacer(minLength: 8)
                 }
 
                 Text(candidate.immunity == .appStoreProtected

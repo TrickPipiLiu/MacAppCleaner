@@ -226,7 +226,7 @@ enum DevCacheScanner {
         var slots = Array<DevCacheItem?>(repeating: nil, count: pending.count)
         let slotsLock = NSLock()
 
-        DispatchQueue.concurrentPerform(iterations: pending.count) { idx in
+        SystemResourceThrottle.parallelForEach(count: pending.count) { idx in
             let cand = pending[idx]
             let bytes = SafetyGuard.calculateSizeBytes(at: cand.url)
             guard bytes > 0 else { return }

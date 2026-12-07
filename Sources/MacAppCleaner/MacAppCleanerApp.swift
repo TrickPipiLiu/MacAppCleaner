@@ -3,6 +3,7 @@ import AppKit
 
 extension Notification.Name {
     static let requestOpenMainWindow = Notification.Name("MacAppCleaner.RequestOpenMainWindow")
+    static let requestFocusSearchField = Notification.Name("MacAppCleaner.RequestFocusSearchField")
 }
 
 /// 窗口顶栏命中判定与双击缩放几何计算引擎（纯函数可单测，彻底绕过 NSTitlebarView / SwiftUI AppKitWindowController 拦截）
@@ -384,6 +385,12 @@ struct MacAppCleanerApp: App {
                 }
                 .keyboardShortcut("r", modifiers: [.command])
 
+                Button("聚焦当前页搜索框") {
+                    AppDelegate.shared?.showMainConsoleWindow()
+                    NotificationCenter.default.post(name: .requestFocusSearchField, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: [.command])
+
                 Button("选择外部应用 (.app) 连根卸载...") {
                     AppDelegate.shared?.showMainConsoleWindow()
                     viewModel.pickExternalAppBundleToUninstall()
@@ -396,7 +403,7 @@ struct MacAppCleanerApp: App {
                     viewModel.stepUpSpaceLensParent()
                 }
                 .keyboardShortcut("[", modifiers: [.command])
-                .disabled(viewModel.selectedSection != .spaceLens || viewModel.spaceLensBreadcrumbIDs.count <= 1)
+                .disabled(viewModel.selectedSection != .spaceLens || viewModel.spaceLensStore.breadcrumbIDs.count <= 1)
             }
 
             CommandMenu("模块导航") {
@@ -434,7 +441,8 @@ struct MacAppCleanerApp: App {
             MenuBarStatusLabelView(
                 watcher: viewModel.trashWatcher,
                 diskMonitor: viewModel.diskMonitor,
-                memoryMonitor: viewModel.memoryMonitor
+                memoryMonitor: viewModel.memoryMonitor,
+                cpuMonitor: viewModel.cpuMonitor
             )
         }
         .menuBarExtraStyle(.window)

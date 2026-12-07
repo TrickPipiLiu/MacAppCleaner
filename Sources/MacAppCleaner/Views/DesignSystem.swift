@@ -164,6 +164,59 @@ enum SemanticTone {
 
 // MARK: - 定制像素级对齐分段标签栏（彻底解决原生 Segmented Picker 文字挤压与基线偏位）
 
+// MARK: - 全局轻量悬停状态盒与微交互修饰器（全程零 @State 宏，兼容 CommandLineTools 构建）
+
+final class HoverStateBox: ObservableObject {
+    @Published var isHovered: Bool = false
+}
+
+struct InteractiveHoverModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let hoverFill: Color
+    let hoverBorder: Color
+    let isEnabled: Bool
+    @StateObject private var hover = HoverStateBox()
+
+    func body(content: Content) -> some View {
+        let active = isEnabled && hover.isHovered
+        content
+            .background {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(hoverFill)
+                    .opacity(active ? 1.0 : 0.0)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(hoverBorder, lineWidth: 1)
+                    .opacity(active ? 1.0 : 0.0)
+            }
+            .animation(.easeOut(duration: 0.10), value: active)
+            .onHover { inside in
+                if hover.isHovered != inside {
+                    hover.isHovered = inside
+                }
+            }
+    }
+}
+
+extension View {
+    func interactiveHover(
+        cornerRadius: CGFloat = 9,
+        hoverFill: Color = AppTheme.subtleFill.opacity(0.75),
+        hoverBorder: Color = AppTheme.borderSubtle,
+        isEnabled: Bool = true
+    ) -> some View {
+        modifier(
+            InteractiveHoverModifier(
+                cornerRadius: cornerRadius,
+                hoverFill: hoverFill,
+                hoverBorder: hoverBorder,
+                isEnabled: isEnabled
+            )
+        )
+    }
+}
+
 struct SegmentedTabStrip<Item: Identifiable & Hashable>: View {
     let items: [Item]
     @Binding var selection: Item
@@ -194,6 +247,12 @@ struct SegmentedTabStrip<Item: Identifiable & Hashable>: View {
                                     }
                             }
                         }
+                        .interactiveHover(
+                            cornerRadius: 7,
+                            hoverFill: AppTheme.cardSurface.opacity(0.55),
+                            hoverBorder: .clear,
+                            isEnabled: !isSelected
+                        )
                         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -205,20 +264,38 @@ struct SegmentedTabStrip<Item: Identifiable & Hashable>: View {
     }
 }
 
-// MARK: - 高质感定制按钮样式
+// MARK: - 高质感定制按钮样式（含悬停提亮与按压微反馈）
 
 struct BrandPrimaryButtonStyle: ButtonStyle {
     var isDestructive: Bool = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
+        BrandPrimaryButtonBody(
+            label: configuration.label,
+            isPressed: configuration.isPressed,
+            isDestructive: isDestructive,
+            isEnabled: isEnabled
+        )
+    }
+}
+
+private struct BrandPrimaryButtonBody<Label: View>: View {
+    let label: Label
+    let isPressed: Bool
+    let isDestructive: Bool
+    let isEnabled: Bool
+    @StateObject private var hover = HoverStateBox()
+
+    var body: some View {
         let baseStart = isDestructive ? AppTheme.danger : AppTheme.brand
         let baseEnd = isDestructive ? AppTheme.danger.opacity(0.88) : AppTheme.brandSecondary
 
-        configuration.label
+        label
             .font(.system(size: 12.5, weight: .semibold))
+            .lineLimit(1)
             .foregroundStyle(isEnabled ? Color.white : AppTheme.textTertiary)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 13)
             .frame(height: 34)
             .background {
                 if isEnabled {
@@ -230,13 +307,26 @@ struct BrandPrimaryButtonStyle: ButtonStyle {
                                 endPoint: .bottom
                             )
                         )
-                        .opacity(configuration.isPressed ? 0.86 : 1.0)
-                        .shadow(color: baseStart.opacity(0.22), radius: 4, y: 2)
+                        .brightness(isPressed ? -0.06 : (hover.isHovered ? 0.05 : 0.0))
+                        .shadow(
+                            color: baseStart.opacity(hover.isHovered ? 0.34 : 0.22),
+                            radius: hover.isHovered ? 6 : 4,
+                            y: 2
+                        )
                 } else {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(AppTheme.subtleFill)
                 }
             }
+            .scaleEffect(isPressed && isEnabled ? 0.985 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: hover.isHovered)
+            .animation(.easeOut(duration: 0.08), value: isPressed)
+            .onHover { inside in
+                if hover.isHovered != inside {
+                    hover.isHovered = inside
+                }
+            }
+            .layoutPriority(1)
     }
 }
 
@@ -244,19 +334,50 @@ struct SubtleSecondaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        SubtleSecondaryButtonBody(
+            label: configuration.label,
+            isPressed: configuration.isPressed,
+            isEnabled: isEnabled
+        )
+    }
+}
+
+private struct SubtleSecondaryButtonBody<Label: View>: View {
+    let label: Label
+    let isPressed: Bool
+    let isEnabled: Bool
+    @StateObject private var hover = HoverStateBox()
+
+    var body: some View {
+        label
             .font(.system(size: 12, weight: .medium))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(isEnabled ? AppTheme.textPrimary : AppTheme.textTertiary)
-            .padding(.horizontal, 11)
+            .padding(.horizontal, 10)
             .frame(height: 30)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(configuration.isPressed ? AppTheme.subtleFill : AppTheme.cardSurface)
+                    .fill(
+                        isPressed
+                            ? AppTheme.subtleFill
+                            : (hover.isHovered && isEnabled ? AppTheme.subtleFill.opacity(0.65) : AppTheme.cardSurface)
+                    )
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(AppTheme.borderSubtle, lineWidth: 1)
+                    .strokeBorder(
+                        hover.isHovered && isEnabled ? AppTheme.brand.opacity(0.32) : AppTheme.borderSubtle,
+                        lineWidth: 1
+                    )
             }
+            .animation(.easeOut(duration: 0.12), value: hover.isHovered)
+            .onHover { inside in
+                if hover.isHovered != inside {
+                    hover.isHovered = inside
+                }
+            }
+            .layoutPriority(1)
     }
 }
 
@@ -286,6 +407,8 @@ struct StatusTagPill: View {
                 .strokeBorder(tone.borderStroke, lineWidth: 0.8)
         }
         .clipShape(Capsule())
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -328,6 +451,8 @@ struct CheckToggleBox: View {
         }
         .buttonStyle(.plain)
         .disabled(isLocked)
+        .accessibilityLabel(isLocked ? "受保护项（已锁定）" : "选择清理项")
+        .accessibilityValue(isLocked ? "已锁定" : (isChecked ? "已勾选" : "未勾选"))
     }
 }
 
@@ -337,17 +462,19 @@ struct ModernSearchField: View {
     let placeholder: String
     @Binding var text: String
     var width: CGFloat? = nil
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(AppTheme.textTertiary)
+                .foregroundStyle(isFocused ? AppTheme.brand : AppTheme.textTertiary)
 
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .foregroundStyle(AppTheme.textPrimary)
+                .focused($isFocused)
 
             if !text.isEmpty {
                 Button {
@@ -358,16 +485,28 @@ struct ModernSearchField: View {
                         .foregroundStyle(AppTheme.textTertiary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索关键词")
             }
         }
         .padding(.horizontal, 10)
         .frame(height: 30)
-        .frame(width: width)
+        .frame(
+            minWidth: width.map { min($0, 140) },
+            idealWidth: width,
+            maxWidth: width
+        )
         .background(AppTheme.cardSurface)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(AppTheme.borderSubtle, lineWidth: 1)
+                .strokeBorder(
+                    isFocused ? AppTheme.brand.opacity(0.55) : AppTheme.borderSubtle,
+                    lineWidth: isFocused ? 1.3 : 1
+                )
+        }
+        .animation(.easeOut(duration: 0.14), value: isFocused)
+        .onReceive(NotificationCenter.default.publisher(for: .requestFocusSearchField)) { _ in
+            isFocused = true
         }
     }
 }
@@ -377,6 +516,7 @@ struct ModernSearchField: View {
 struct FinderRevealButton: View {
     let path: String
     var tooltip: String = "在访达中定位"
+    @StateObject private var hover = HoverStateBox()
 
     var body: some View {
         Button {
@@ -384,13 +524,18 @@ struct FinderRevealButton: View {
         } label: {
             Image(systemName: "arrow.up.forward.square")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(hover.isHovered ? AppTheme.brand : AppTheme.textSecondary)
                 .frame(width: 28, height: 28)
-                .background(AppTheme.subtleFill.opacity(0.75))
+                .background(hover.isHovered ? AppTheme.brand.opacity(0.12) : AppTheme.subtleFill.opacity(0.75))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .animation(.easeOut(duration: 0.12), value: hover.isHovered)
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            if hover.isHovered != inside { hover.isHovered = inside }
+        }
         .help(tooltip)
+        .accessibilityLabel(tooltip)
     }
 }
 
@@ -482,8 +627,8 @@ struct PageHeroHeader<TrailingContent: View>: View {
     @ViewBuilder let trailing: () -> TrailingContent
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(iconTone.softBackground)
@@ -497,12 +642,14 @@ struct PageHeroHeader<TrailingContent: View>: View {
                         .font(.system(size: 17.5, weight: .semibold))
                         .foregroundStyle(iconTone.foreground)
                 }
+                .fixedSize()
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.system(size: 17, weight: .bold, design: .rounded))
                         .foregroundStyle(AppTheme.textPrimary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
 
                     Text(subtitle)
                         .font(.system(size: 11.5))
@@ -510,15 +657,16 @@ struct PageHeroHeader<TrailingContent: View>: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
+                .frame(minWidth: 110, maxWidth: .infinity, alignment: .leading)
             }
-            .layoutPriority(1)
-
-            Spacer(minLength: 14)
+            .layoutPriority(0)
 
             trailing()
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(2)
                 .background(TitleBarInteractiveRegionProbe())
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 22)
         .padding(.top, 16)
         .frame(height: AppTheme.topBarHeight)
         .background(AppTheme.headerFooterSurface)
@@ -549,15 +697,19 @@ struct MetricSummaryCard: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(tone.foreground)
             }
+            .fixedSize()
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
                 Text(value)
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Text(subtitle)
                     .font(.system(size: 10.5))
                     .foregroundStyle(AppTheme.textTertiary)
@@ -590,51 +742,59 @@ struct StickyActionFooter: View {
     let onExecute: () -> Void
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: 14))
                     .foregroundStyle(AppTheme.sage)
+                    .fixedSize()
                 Text(safetyHint)
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.textSecondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
+            .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(0)
 
-            Spacer(minLength: 12)
-
-            if selectedCount > 0 {
-                HStack(spacing: 6) {
-                    Text("已选 \(selectedCount) 项")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(AppTheme.textSecondary)
-                    Text(ByteFormatter.string(from: selectedBytes))
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.brand)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(AppTheme.brand.opacity(0.10))
-                .clipShape(Capsule())
-            }
-
-            Button(action: onExecute) {
-                HStack(spacing: 7) {
-                    if isProcessing {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: "trash.fill")
-                            .font(.system(size: 12, weight: .semibold))
+            HStack(spacing: 10) {
+                if selectedCount > 0 {
+                    HStack(spacing: 6) {
+                        Text("已选 \(selectedCount) 项")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AppTheme.textSecondary)
+                        Text(ByteFormatter.string(from: selectedBytes))
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.brand)
                     }
-                    Text(buttonTitle)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(AppTheme.brand.opacity(0.10))
+                    .clipShape(Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
                 }
+
+                Button(action: onExecute) {
+                    HStack(spacing: 7) {
+                        if isProcessing {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "trash.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        Text(buttonTitle)
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(BrandPrimaryButtonStyle(isDestructive: true))
+                .fixedSize(horizontal: true, vertical: false)
+                .disabled(selectedCount == 0 || isProcessing)
             }
-            .buttonStyle(BrandPrimaryButtonStyle(isDestructive: true))
-            .disabled(selectedCount == 0 || isProcessing)
+            .layoutPriority(2)
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 22)
         .frame(height: 62)
         .background(AppTheme.headerFooterSurface)
         .overlay(alignment: .top) {

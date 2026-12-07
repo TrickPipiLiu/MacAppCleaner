@@ -68,8 +68,8 @@ run_hdiutil() {
   fi
 }
 
-VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST_PATH" 2>/dev/null || echo "1.3.0")"
-BUILD_NUM="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST_PATH" 2>/dev/null || echo "6")"
+VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST_PATH" 2>/dev/null || echo "1.4.0")"
+BUILD_NUM="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST_PATH" 2>/dev/null || echo "7")"
 VOLUME_NAME="$APP_NAME"
 MODULE_CACHE="${TMPDIR:-/tmp}/macappcleaner-clang-module-cache"
 mkdir -p "$DIST_DIR" "$MODULE_CACHE"

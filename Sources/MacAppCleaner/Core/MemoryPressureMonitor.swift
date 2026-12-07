@@ -69,11 +69,44 @@ struct SystemMemorySnapshot: Equatable {
     )
 }
 
+/// 单条高内存优化清理建议（纯只读诊断，绝不自动触发任何清理）
+struct MemoryOptimizationRecommendation: Identifiable, Equatable {
+    let id: String
+    let icon: String
+    let title: String
+    let detail: String
+    let isHighPriority: Bool
+}
+
+/// 当系统内存压力偏高或告急时生成的结构化优化建议方案
+struct MemoryOptimizationPlan: Equatable {
+    let pressureLevel: MemoryPressureLevel
+    let headline: String
+    let safetyNotice: String
+    let recommendations: [MemoryOptimizationRecommendation]
+    let canOfferPurgeFileCache: Bool
+    let reclaimableFileCacheBytes: Int64
+    let suggestedAppCount: Int
+    let suggestedAppTotalBytes: Int64
+}
+
+/// 菜单栏内存优化动作的显式用户二次确认状态（严禁跳过确认直接退出应用或清理缓存）
+enum MemoryCleanupConfirmation: Equatable {
+    /// 确认温和退出单个高占用应用
+    case singleApp(MemoryAppConsumer)
+    /// 批量勾选要温和退出的应用（默认全不勾选，必须由用户主动勾选并再次确认）
+    case batchApps(selectedIDs: Set<String>)
+    /// 确认调用 macOS 原生 purge 释放只读文件缓存（不关闭任何应用）
+    case purgeFileCache(estimatedBytes: Int64)
+}
+
 /// 基于 Darwin Mach VM (`host_statistics64`) 与 `proc_pid_rusage` 的轻量级实时内存压力与 Top 3 大户监控引擎
 @MainActor
 final class MemoryPressureMonitor: ObservableObject {
 
     private static let showMemoryInMenuBarKey = "MacAppCleaner.MenuBarShowMemoryPercent"
+    nonisolated static let purgeBinaryPath = "/usr/sbin/purge"
+    nonisolated static let minFileCacheBytesForPurgeAdvice: Int64 = 1_073_741_824 // 1 GB
 
     /// 绝对禁止出现在「一键退出内存大户」列表中的核心桌面、终端、系统设置与本工具自身 Bundle ID（全小写）
     nonisolated static let protectedSessionBundleIDs: Set<String> = SafetyGuard.protectedRunningProcessBundleIDs.union([
@@ -82,18 +115,48 @@ final class MemoryPressureMonitor: ObservableObject {
         "com.apple.activitymonitor"
     ])
 
+    /// 常见浏览器 Bundle ID 关键字（用于给出关闭标签页/保存网页表单的针对性建议）
+    nonisolated private static let browserBundleKeywords: [String] = [
+        "chrome", "safari", "firefox", "edgemac", "arc", "brave", "opera", "vivaldi", "orion"
+    ]
+
+    /// 常见开发/创作/办公编辑软件关键字（用于强化未保存文档/代码提醒）
+    nonisolated private static let editorAndCreativeKeywords: [String] = [
+        "xcode", "cursor", "vscode", "jetbrains", "rider", "intellij", "pycharm", "webstorm",
+        "figma", "adobe", "photoshop", "premiere", "finalcut", "blender", "word", "excel",
+        "powerpoint", "pages", "numbers", "keynote", "wps", "obsidian", "notion"
+    ]
+
     @Published private(set) var snapshot: SystemMemorySnapshot = .empty
     @Published private(set) var isRefreshing: Bool = false
     @Published private(set) var quittingAppID: String? = nil
+    @Published private(set) var isPurgingFileCache: Bool = false
     @Published private(set) var lastQuitFeedback: String? = nil
+    @Published private(set) var lastFeedbackIsWarning: Bool = false
+    @Published private(set) var pendingConfirmation: MemoryCleanupConfirmation? = nil
 
     @Published var showMemoryPercentInMenuBar: Bool {
         didSet {
             UserDefaults.standard.set(showMemoryPercentInMenuBar, forKey: Self.showMemoryInMenuBarKey)
+            reconfigurePollingTimer()
+            if showMemoryPercentInMenuBar {
+                refreshAsync(includeTopProcesses: false)
+            }
         }
     }
 
     private var periodicTimer: Timer?
+    private var activeObserversCount: Int = 0
+
+    /// 当前快照对应的内存偏高优化建议（内存充裕时为 nil）
+    var optimizationPlan: MemoryOptimizationPlan? {
+        Self.buildOptimizationPlan(for: snapshot)
+    }
+
+    /// 是否有正在执行中的内存清理或退出任务
+    var isBusy: Bool {
+        quittingAppID != nil || isPurgingFileCache
+    }
 
     init() {
         if UserDefaults.standard.object(forKey: Self.showMemoryInMenuBarKey) == nil {
@@ -102,18 +165,46 @@ final class MemoryPressureMonitor: ObservableObject {
             self.showMemoryPercentInMenuBar = UserDefaults.standard.bool(forKey: Self.showMemoryInMenuBarKey)
         }
 
-        // 启动时先毫秒级采样全机 VM 指标（不枚举全部进程，零启动延迟）
+        // 启动时先毫秒级采样全机 VM 指标（不枚举全部进程，零启动延迟）；按需启动定时器实现低功耗驻留
         self.snapshot = Self.querySystemMemoryMetrics(topAppCandidates: [])
-        startPeriodicTimer()
+        reconfigurePollingTimer()
     }
 
-    private func startPeriodicTimer() {
+    /// 视图可见时开启高频观察（菜单栏弹窗或守护页打开期间）
+    func beginActiveObservation() {
+        activeObserversCount += 1
+        reconfigurePollingTimer()
+    }
+
+    /// 视图不可见时结束高频观察（若状态栏也未开启内存 %，自动完全停表省电）
+    func endActiveObservation() {
+        activeObserversCount = max(0, activeObserversCount - 1)
+        reconfigurePollingTimer()
+    }
+
+    private func reconfigurePollingTimer() {
         periodicTimer?.invalidate()
-        periodicTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+        periodicTimer = nil
+
+        let interval: TimeInterval
+        let tolerance: TimeInterval
+        if activeObserversCount > 0 {
+            interval = 6.0
+            tolerance = 1.0
+        } else if showMemoryPercentInMenuBar {
+            interval = 20.0
+            tolerance = 5.0
+        } else {
+            return
+        }
+
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshAsync(includeTopProcesses: false)
             }
         }
+        timer.tolerance = tolerance
+        periodicTimer = timer
     }
 
     /// 异步刷新内存压力与（按需）Top 3 内存大户列表
@@ -134,14 +225,42 @@ final class MemoryPressureMonitor: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.snapshot = measured
+                self.reconcilePendingConfirmationWithSnapshot(measured)
                 self.isRefreshing = false
             }
         }
     }
 
-    /// 温和退出指定的内存大户应用（100% 仅发送标准 AppleEvent 退出信号，严禁 kill -9 / forceTerminate 以防丢失未保存文档！）
-    func gentleQuitConsumer(_ consumer: MemoryAppConsumer) {
-        guard quittingAppID == nil else { return }
+    private func reconcilePendingConfirmationWithSnapshot(_ measured: SystemMemorySnapshot) {
+        guard let pending = pendingConfirmation else { return }
+        switch pending {
+        case .singleApp(let target):
+            let stillRunning = NSWorkspace.shared.runningApplications.contains {
+                $0.processIdentifier == target.pid
+                    || (!target.bundleIdentifier.isEmpty
+                        && $0.bundleIdentifier?.lowercased() == target.bundleIdentifier.lowercased())
+            }
+            if !stillRunning {
+                pendingConfirmation = nil
+            }
+        case .batchApps(let selectedIDs):
+            let validIDs = Set(measured.topConsumers.map(\.id))
+            let pruned = selectedIDs.intersection(validIDs)
+            if measured.topConsumers.isEmpty {
+                pendingConfirmation = nil
+            } else if pruned != selectedIDs {
+                pendingConfirmation = .batchApps(selectedIDs: pruned)
+            }
+        case .purgeFileCache:
+            break
+        }
+    }
+
+    // MARK: - 显式「先确认、后清理」状态机（零自动清理，杜绝误点丢数据）
+
+    /// 请求温和退出单个高占用应用（仅进入二次确认态，不会立即退出应用）
+    func requestSingleAppQuitConfirmation(_ consumer: MemoryAppConsumer) {
+        guard !isBusy else { return }
         guard Self.isSafeToOfferGentleQuit(
             bundleIdentifier: consumer.bundleIdentifier,
             isRegularActivationPolicy: true,
@@ -150,48 +269,303 @@ final class MemoryPressureMonitor: ObservableObject {
         ) else {
             return
         }
+        pendingConfirmation = .singleApp(consumer)
+    }
 
-        let matches = NSWorkspace.shared.runningApplications.filter { app in
-            if app.processIdentifier == consumer.pid {
-                return true
-            }
+    /// 打开批量勾选释放面板（默认全部不勾选，必须由用户主动勾选并再次点击确认）
+    func requestBatchQuitSelection() {
+        guard !isBusy, !snapshot.topConsumers.isEmpty else { return }
+        pendingConfirmation = .batchApps(selectedIDs: [])
+    }
+
+    /// 在批量确认面板中切换单个应用的勾选状态
+    func toggleBatchSelection(appID: String) {
+        guard case .batchApps(var selectedIDs) = pendingConfirmation else { return }
+        if selectedIDs.contains(appID) {
+            selectedIDs.remove(appID)
+        } else if snapshot.topConsumers.contains(where: { $0.id == appID }) {
+            selectedIDs.insert(appID)
+        }
+        pendingConfirmation = .batchApps(selectedIDs: selectedIDs)
+    }
+
+    /// 请求释放系统文件缓存（仅进入二次确认态，不会立即执行 purge）
+    func requestPurgeFileCacheConfirmation() {
+        guard !isBusy else { return }
+        pendingConfirmation = .purgeFileCache(estimatedBytes: snapshot.cachedFilesBytes)
+    }
+
+    /// 取消当前待确认操作（未做任何改动）
+    func cancelPendingConfirmation() {
+        pendingConfirmation = nil
+    }
+
+    /// 在确认退出前将目标应用唤至前台，方便用户先核对并保存未提交的文档或表单
+    func bringAppToFrontForCheck(_ consumer: MemoryAppConsumer) {
+        let match = NSWorkspace.shared.runningApplications.first { app in
+            if app.processIdentifier == consumer.pid { return true }
             if !consumer.bundleIdentifier.isEmpty,
                app.bundleIdentifier?.lowercased() == consumer.bundleIdentifier.lowercased() {
                 return true
             }
             return false
         }
+        _ = match?.activate()
+    }
 
-        guard let targetApp = matches.first else {
+    /// 仅当用户显式点击「确认」按钮后，才执行对应的温和退出或系统文件缓存释放
+    func confirmAndExecutePendingCleanup() {
+        guard !isBusy, let pending = pendingConfirmation else { return }
+
+        switch pending {
+        case .singleApp(let consumer):
+            pendingConfirmation = nil
+            executeConfirmedGentleQuit(consumers: [consumer])
+
+        case .batchApps(let selectedIDs):
+            let targets = snapshot.topConsumers.filter { selectedIDs.contains($0.id) }
+            guard !targets.isEmpty else { return }
+            pendingConfirmation = nil
+            executeConfirmedGentleQuit(consumers: targets)
+
+        case .purgeFileCache:
+            pendingConfirmation = nil
+            executeConfirmedPurgeFileCache()
+        }
+    }
+
+    /// 温和退出已经过用户确认的内存大户应用（100% 仅发送标准 AppleEvent 退出信号，严禁 kill -9 / forceTerminate 以防丢失未保存文档！）
+    private func executeConfirmedGentleQuit(consumers: [MemoryAppConsumer]) {
+        guard !isBusy else { return }
+
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        let safeConsumers = consumers.filter { consumer in
+            Self.isSafeToOfferGentleQuit(
+                bundleIdentifier: consumer.bundleIdentifier,
+                isRegularActivationPolicy: true,
+                selfPID: selfPID,
+                targetPID: consumer.pid
+            )
+        }
+        guard !safeConsumers.isEmpty else {
             refreshAsync(includeTopProcesses: true)
             return
         }
 
-        quittingAppID = consumer.id
+        let runningApps = NSWorkspace.shared.runningApplications
+        var matchedPairs: [(consumer: MemoryAppConsumer, app: NSRunningApplication)] = []
+        for consumer in safeConsumers {
+            if let targetApp = runningApps.first(where: { app in
+                if app.processIdentifier == consumer.pid { return true }
+                if !consumer.bundleIdentifier.isEmpty,
+                   app.bundleIdentifier?.lowercased() == consumer.bundleIdentifier.lowercased() {
+                    return true
+                }
+                return false
+            }) {
+                matchedPairs.append((consumer, targetApp))
+            }
+        }
+
+        guard !matchedPairs.isEmpty else {
+            refreshAsync(includeTopProcesses: true)
+            return
+        }
+
+        quittingAppID = matchedPairs.first?.consumer.id
         lastQuitFeedback = nil
-        _ = targetApp.terminate()
+        lastFeedbackIsWarning = false
+
+        for pair in matchedPairs {
+            _ = pair.app.terminate()
+        }
 
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            try? await Task.sleep(nanoseconds: 500_000_000)
             guard let self else { return }
 
-            if !targetApp.isTerminated {
+            let stillOpen = matchedPairs.filter { !$0.app.isTerminated }
+            if let firstOpen = stillOpen.first {
                 // 若应用有未保存文档弹出「是否保存」对话框，自动将其置于前台供用户安全确认保存，绝不强杀！
-                _ = targetApp.activate()
+                _ = firstOpen.app.activate()
                 try? await Task.sleep(nanoseconds: 650_000_000)
             }
 
+            let terminatedPairs = matchedPairs.filter { $0.app.isTerminated }
+            let remainingPairs = matchedPairs.filter { !$0.app.isTerminated }
+            let freedBytes = terminatedPairs.reduce(Int64(0)) { $0 + $1.consumer.footprintBytes }
+
             self.quittingAppID = nil
-            if targetApp.isTerminated {
-                self.lastQuitFeedback = "已温和退出「\(consumer.name)」，预计释放约 \(ByteFormatter.string(from: consumer.footprintBytes))"
+            if matchedPairs.count == 1, let only = matchedPairs.first {
+                if only.app.isTerminated {
+                    self.lastFeedbackIsWarning = false
+                    self.lastQuitFeedback = "已温和退出「\(only.consumer.name)」，预计释放约 \(ByteFormatter.string(from: only.consumer.footprintBytes))"
+                } else {
+                    self.lastFeedbackIsWarning = true
+                    self.lastQuitFeedback = "已向「\(only.consumer.name)」发送温和退出请求，若有未保存文档请在应用窗口确认保存"
+                }
             } else {
-                self.lastQuitFeedback = "已向「\(consumer.name)」发送退出请求，若有未保存文档请在应用窗口确认保存"
+                if remainingPairs.isEmpty {
+                    self.lastFeedbackIsWarning = false
+                    self.lastQuitFeedback = "已温和退出 \(terminatedPairs.count) 个应用，预计释放约 \(ByteFormatter.string(from: freedBytes))"
+                } else {
+                    let waitNames = remainingPairs.map(\.consumer.name).joined(separator: "、")
+                    self.lastFeedbackIsWarning = true
+                    if terminatedPairs.isEmpty {
+                        self.lastQuitFeedback = "已向「\(waitNames)」发送退出请求，请在前台窗口确认是否保存未提交文档"
+                    } else {
+                        self.lastQuitFeedback = "已退出 \(terminatedPairs.count) 个应用（约 \(ByteFormatter.string(from: freedBytes))）；「\(waitNames)」正等待保存确认"
+                    }
+                }
             }
             self.refreshAsync(includeTopProcesses: true)
         }
     }
 
-    // MARK: - 纯函数安全准入与压力分级（供 SelfTestRunner 回归单测）
+    /// 经用户确认后调用 macOS 原生 `/usr/sbin/purge` 释放只读文件缓存（零应用退出、零未保存数据风险）
+    private func executeConfirmedPurgeFileCache() {
+        guard !isBusy else { return }
+        guard FileManager.default.isExecutableFile(atPath: Self.purgeBinaryPath) else {
+            lastFeedbackIsWarning = true
+            lastQuitFeedback = "当前系统未找到 /usr/sbin/purge 原生工具，无法释放文件缓存"
+            return
+        }
+
+        let beforeCachedBytes = snapshot.cachedFilesBytes
+        isPurgingFileCache = true
+        lastQuitFeedback = nil
+        lastFeedbackIsWarning = false
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let adminRes = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: Self.purgeBinaryPath)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isPurgingFileCache = false
+                if adminRes.succeeded {
+                    self.lastFeedbackIsWarning = false
+                    self.lastQuitFeedback = "已安全释放系统文件缓存（操作前可回收约 \(ByteFormatter.string(from: beforeCachedBytes))），未关闭任何应用"
+                } else {
+                    self.lastFeedbackIsWarning = true
+                    self.lastQuitFeedback = "已取消释放系统文件缓存：\(adminRes.errorMessage ?? "未通过管理员授权")"
+                }
+                self.refreshAsync(includeTopProcesses: true)
+            }
+        }
+    }
+
+    // MARK: - 纯函数安全准入、压力分级与智能优化建议（供 SelfTestRunner 回归单测）
+
+    /// 当内存压力偏高或告急时，基于实时物理内存指标生成可落地、零自动清理风险的优化建议方案
+    nonisolated static func buildOptimizationPlan(
+        for snapshot: SystemMemorySnapshot,
+        purgeBinaryAvailable: Bool = FileManager.default.isExecutableFile(atPath: MemoryPressureMonitor.purgeBinaryPath)
+    ) -> MemoryOptimizationPlan? {
+        guard snapshot.pressureLevel != .normal else { return nil }
+
+        let canPurge = purgeBinaryAvailable && snapshot.cachedFilesBytes >= minFileCacheBytesForPurgeAdvice
+        let topTotalBytes = snapshot.topConsumers.reduce(Int64(0)) { $0 + $1.footprintBytes }
+        let compressedRatio = snapshot.totalBytes > 0
+            ? Double(snapshot.compressedBytes) / Double(snapshot.totalBytes)
+            : 0.0
+
+        var recs: [MemoryOptimizationRecommendation] = []
+
+        // 建议 1：针对 Top 内存大户给出具体、防丢数据的操作指引
+        if let top1 = snapshot.topConsumers.first {
+            let lowerID = top1.bundleIdentifier.lowercased()
+            let lowerName = top1.name.lowercased()
+            let isBrowser = browserBundleKeywords.contains { lowerID.contains($0) || lowerName.contains($0) }
+            let isEditor = editorAndCreativeKeywords.contains { lowerID.contains($0) || lowerName.contains($0) }
+
+            let procSuffix = top1.processCount > 1 ? "（含 \(top1.processCount) 个进程）" : ""
+            if isBrowser {
+                recs.append(
+                    MemoryOptimizationRecommendation(
+                        id: "top-app-browser",
+                        icon: "globe",
+                        title: "优先处理高占用浏览器「\(top1.name)」",
+                        detail: "当前占 \(ByteFormatter.string(from: top1.footprintBytes))\(procSuffix)；建议先关闭闲置标签页，或保存网页表单后再确认温和退出。",
+                        isHighPriority: true
+                    )
+                )
+            } else if isEditor {
+                recs.append(
+                    MemoryOptimizationRecommendation(
+                        id: "top-app-editor",
+                        icon: "doc.text.fill",
+                        title: "先保存「\(top1.name)」再按需释放",
+                        detail: "当前占 \(ByteFormatter.string(from: top1.footprintBytes))\(procSuffix)；请先确认代码/文档已保存，再关闭闲置窗口或确认温和退出。",
+                        isHighPriority: true
+                    )
+                )
+            } else {
+                recs.append(
+                    MemoryOptimizationRecommendation(
+                        id: "top-app-general",
+                        icon: "app.badge.checkmark",
+                        title: "建议优先释放「\(top1.name)」",
+                        detail: "当前占 \(ByteFormatter.string(from: top1.footprintBytes))\(procSuffix)；如暂不使用，请先保存数据后点击确认温和退出。",
+                        isHighPriority: true
+                    )
+                )
+            }
+        } else {
+            recs.append(
+                MemoryOptimizationRecommendation(
+                    id: "system-only-pressure",
+                    icon: "cpu",
+                    title: "高占用主要来自系统组件或后台服务",
+                    detail: "为防止误伤桌面与终端会话，未列出可直退应用；建议保存文档后在「活动监视器」排查，或尝试释放系统文件缓存。",
+                    isHighPriority: true
+                )
+            )
+        }
+
+        // 建议 2：交换空间 / 压缩内存偏高预警
+        if snapshot.swapUsedBytes >= 2_147_483_648 || compressedRatio >= 0.22 {
+            recs.append(
+                MemoryOptimizationRecommendation(
+                    id: "swap-compression",
+                    icon: "arrow.triangle.2.circlepath.circle",
+                    title: "交换空间与压缩内存偏高",
+                    detail: "已使用交换 \(ByteFormatter.compactDiskString(from: snapshot.swapUsedBytes))、压缩 \(ByteFormatter.compactDiskString(from: snapshot.compressedBytes))，持续高频读写硬盘会拖慢流畅度，建议释放 1～2 个闲置大应用。",
+                    isHighPriority: snapshot.pressureLevel == .critical
+                )
+            )
+        }
+
+        // 建议 3：可安全释放的系统只读文件缓存
+        if canPurge {
+            recs.append(
+                MemoryOptimizationRecommendation(
+                    id: "purge-file-cache",
+                    icon: "sparkles",
+                    title: "可安全释放文件缓存（约 \(ByteFormatter.string(from: snapshot.cachedFilesBytes))）",
+                    detail: "经你确认并验证管理员密码后调用原生 purge 释放只读文件缓冲，不关闭任何软件、零数据丢失风险。",
+                    isHighPriority: false
+                )
+            )
+        }
+
+        let headline: String = {
+            if snapshot.pressureLevel == .critical {
+                return "内存告急（已用 \(snapshot.usedPercentageInt)%）· 建议先保存数据再释放"
+            } else {
+                return "内存压力偏高（已用 \(snapshot.usedPercentageInt)%）· 优化清理建议"
+            }
+        }()
+
+        return MemoryOptimizationPlan(
+            pressureLevel: snapshot.pressureLevel,
+            headline: headline,
+            safetyNotice: "以下清理均需你主动确认才会执行，绝不自动退出或强杀进程，避免数据丢失。",
+            recommendations: recs,
+            canOfferPurgeFileCache: canPurge,
+            reclaimableFileCacheBytes: snapshot.cachedFilesBytes,
+            suggestedAppCount: snapshot.topConsumers.count,
+            suggestedAppTotalBytes: topTotalBytes
+        )
+    }
 
     /// 判定某应用是否允许展示在菜单栏「一键温和退出」列表中
     nonisolated static func isSafeToOfferGentleQuit(
@@ -258,7 +632,7 @@ final class MemoryPressureMonitor: ObservableObject {
             guard let bundleURL = app.bundleURL else { continue }
             let stdBundlePath = bundleURL.standardizedFileURL.path
             let name = app.localizedName ?? bundleURL.deletingPathExtension().lastPathComponent
-            let icon = app.icon ?? NSWorkspace.shared.icon(forFile: stdBundlePath)
+            let icon = app.icon ?? FileIconCache.shared.icon(forPath: stdBundlePath, isPackage: true)
             icon.size = NSSize(width: 32, height: 32)
 
             list.append(
@@ -393,6 +767,14 @@ final class MemoryPressureMonitor: ObservableObject {
                 let pathLen = proc_pidpath(pid, &pathBuf, pathBufferLen)
                 if pathLen > 0 {
                     let execPath = String(cString: pathBuf)
+                    // 快速剪枝 macOS 系统守护进程，减少不必要的线性前缀扫描
+                    if execPath.hasPrefix("/System/")
+                        || execPath.hasPrefix("/usr/")
+                        || execPath.hasPrefix("/sbin/")
+                        || execPath.hasPrefix("/bin/")
+                        || execPath.hasPrefix("/Library/Apple/") {
+                        continue
+                    }
                     for (cIdx, cand) in candidates.enumerated() where execPath.hasPrefix(cand.bundlePathPrefix) {
                         matchedIdx = cIdx
                         break

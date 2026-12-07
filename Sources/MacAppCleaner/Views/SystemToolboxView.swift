@@ -3,16 +3,16 @@ import AppKit
 
 /// 第 3 步核心视图：macOS 实用急救工具箱 + Time Machine 本地隐形快照释放（全程零 @State 宏，100% 面向新手防呆说明）
 struct SystemToolboxView: View {
-    @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var store: SystemToolboxStore
     @ObservedObject private var diskMonitor: DiskSpaceMonitor
 
     init(viewModel: AppViewModel) {
-        self.viewModel = viewModel
+        self.store = viewModel.toolboxStore
         self.diskMonitor = viewModel.diskMonitor
     }
 
     private var selectedSnapshotCount: Int {
-        viewModel.localTMSnapshots.filter(\.isSelected).count
+        store.localTMSnapshots.filter(\.isSelected).count
     }
 
     var body: some View {
@@ -21,21 +21,21 @@ struct SystemToolboxView: View {
                 icon: "cross.case.fill",
                 iconTone: .ocean,
                 title: "macOS 实用急救工具箱",
-                subtitle: "一键释放 Time Machine 本地隐形快照虚占空间，无损修复右键重复菜单、缩略图空白、DNS 断流与桌面卡顿"
+                subtitle: "释放本地隐形快照，无损修复常见系统异常"
             ) {
                 Button {
                     Task {
-                        await viewModel.scanLocalTimeMachineSnapshots()
+                        await store.scanLocalTimeMachineSnapshots()
                     }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11.5, weight: .semibold))
-                        Text(viewModel.isScanningTMSnapshots ? "检测快照中..." : "刷新本地快照")
+                        Text(store.isScanningTMSnapshots ? "检测快照中..." : "刷新本地快照")
                     }
                 }
                 .buttonStyle(BrandPrimaryButtonStyle())
-                .disabled(viewModel.isScanningTMSnapshots)
+                .disabled(store.isScanningTMSnapshots)
             }
 
             ScrollView {
@@ -52,12 +52,12 @@ struct SystemToolboxView: View {
         .background(AppTheme.canvasBackground)
         .confirmationDialog(
             "确认释放选中的 \(selectedSnapshotCount) 个本机临时时间机器快照？",
-            isPresented: $viewModel.showDeleteTMSnapshotsConfirm,
+            isPresented: $store.showDeleteTMSnapshotsConfirm,
             titleVisibility: .visible
         ) {
             Button("安全释放本机临时快照（共 \(selectedSnapshotCount) 个）", role: .destructive) {
                 Task {
-                    await viewModel.executeDeleteSelectedTMSnapshots()
+                    await store.executeDeleteSelectedTMSnapshots()
                 }
             }
             Button("取消", role: .cancel) {}
@@ -66,12 +66,12 @@ struct SystemToolboxView: View {
         }
         .confirmationDialog(
             "智能瘦身启动盘本地快照（最高回收 20 GB）？",
-            isPresented: $viewModel.showAutoThinTMSnapshotsConfirm,
+            isPresented: $store.showAutoThinTMSnapshotsConfirm,
             titleVisibility: .visible
         ) {
             Button("开始温和瘦身本地快照") {
                 Task {
-                    await viewModel.executeAutoThinTMSnapshots()
+                    await store.executeAutoThinTMSnapshots()
                 }
             }
             Button("取消", role: .cancel) {}
@@ -79,28 +79,28 @@ struct SystemToolboxView: View {
             Text("将调用苹果官方 tmutil thinlocalsnapshots 指令，按时间从旧到新通知 APFS 温和释放临时快照占用的弹性空间，不影响任何当前文件。")
         }
         .confirmationDialog(
-            viewModel.pendingToolboxAction?.rawValue ?? "确认执行系统维护操作？",
-            isPresented: $viewModel.showToolboxActionConfirm,
+            store.pendingToolboxAction?.rawValue ?? "确认执行系统维护操作？",
+            isPresented: $store.showToolboxActionConfirm,
             titleVisibility: .visible
         ) {
-            if let pending = viewModel.pendingToolboxAction {
+            if let pending = store.pendingToolboxAction {
                 Button(pending.buttonTitle) {
                     Task {
-                        await viewModel.confirmPendingToolboxAction()
+                        await store.confirmPendingToolboxAction()
                     }
                 }
             }
             Button("取消", role: .cancel) {
-                viewModel.pendingToolboxAction = nil
+                store.pendingToolboxAction = nil
             }
         } message: {
-            if let pending = viewModel.pendingToolboxAction {
+            if let pending = store.pendingToolboxAction {
                 Text("\(pending.noviceSafetyPromise)")
             }
         }
         .task {
-            if !viewModel.hasScannedTMSnapshotsOnce {
-                await viewModel.scanLocalTimeMachineSnapshots()
+            if !store.hasScannedTMSnapshotsOnce {
+                await store.scanLocalTimeMachineSnapshots()
             }
         }
     }
@@ -109,7 +109,7 @@ struct SystemToolboxView: View {
 
     private var timeMachineSnapshotSection: some View {
         let snap = diskMonitor.snapshot
-        let count = viewModel.localTMSnapshots.count
+        let count = store.localTMSnapshots.count
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
@@ -166,7 +166,7 @@ struct SystemToolboxView: View {
                 )
             }
 
-            if viewModel.isScanningTMSnapshots {
+            if store.isScanningTMSnapshots {
                 HStack(spacing: 10) {
                     ProgressView()
                         .controlSize(.small)
@@ -175,7 +175,7 @@ struct SystemToolboxView: View {
                         .foregroundStyle(AppTheme.textSecondary)
                 }
                 .padding(.vertical, 10)
-            } else if viewModel.localTMSnapshots.isEmpty {
+            } else if store.localTMSnapshots.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark.seal.fill")
                         .font(.system(size: 16))
@@ -187,10 +187,10 @@ struct SystemToolboxView: View {
 
                     if snap.purgeableBytes >= 2_000_000_000 {
                         Button("请求 APFS 智能瘦身弹性空间") {
-                            viewModel.showAutoThinTMSnapshotsConfirm = true
+                            store.showAutoThinTMSnapshotsConfirm = true
                         }
                         .buttonStyle(SubtleSecondaryButtonStyle())
-                        .disabled(viewModel.isRunningTMSnapshotCleanup)
+                        .disabled(store.isRunningTMSnapshotCleanup)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -200,10 +200,10 @@ struct SystemToolboxView: View {
             } else {
                 // 快照列表与底部操作条
                 VStack(spacing: 0) {
-                    ForEach(Array(viewModel.localTMSnapshots.enumerated()), id: \.element.id) { idx, item in
+                    ForEach(Array(store.localTMSnapshots.enumerated()), id: \.element.id) { idx, item in
                         HStack(spacing: 12) {
                             CheckToggleBox(isChecked: item.isSelected) {
-                                viewModel.toggleTMSnapshotSelection(id: item.id)
+                                store.toggleTMSnapshotSelection(id: item.id)
                             }
 
                             Image(systemName: "clock.badge.checkmark")
@@ -227,7 +227,7 @@ struct SystemToolboxView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
 
-                        if idx < viewModel.localTMSnapshots.count - 1 {
+                        if idx < store.localTMSnapshots.count - 1 {
                             Rectangle()
                                 .fill(AppTheme.dividerLine)
                                 .frame(height: 1)
@@ -240,28 +240,28 @@ struct SystemToolboxView: View {
 
                 HStack(spacing: 10) {
                     Button("全选快照") {
-                        viewModel.setAllTMSnapshotsSelection(true)
+                        store.setAllTMSnapshotsSelection(true)
                     }
                     .buttonStyle(SubtleSecondaryButtonStyle())
 
                     Button("取消全选") {
-                        viewModel.setAllTMSnapshotsSelection(false)
+                        store.setAllTMSnapshotsSelection(false)
                     }
                     .buttonStyle(SubtleSecondaryButtonStyle())
 
                     Spacer()
 
                     Button("温和智能瘦身 20 GB（推荐）") {
-                        viewModel.showAutoThinTMSnapshotsConfirm = true
+                        store.showAutoThinTMSnapshotsConfirm = true
                     }
                     .buttonStyle(SubtleSecondaryButtonStyle())
-                    .disabled(viewModel.isRunningTMSnapshotCleanup)
+                    .disabled(store.isRunningTMSnapshotCleanup)
 
                     Button {
-                        viewModel.showDeleteTMSnapshotsConfirm = true
+                        store.showDeleteTMSnapshotsConfirm = true
                     } label: {
                         HStack(spacing: 5) {
-                            if viewModel.isRunningTMSnapshotCleanup {
+                            if store.isRunningTMSnapshotCleanup {
                                 ProgressView()
                                     .controlSize(.small)
                             }
@@ -269,7 +269,7 @@ struct SystemToolboxView: View {
                         }
                     }
                     .buttonStyle(BrandPrimaryButtonStyle())
-                    .disabled(selectedSnapshotCount == 0 || viewModel.isRunningTMSnapshotCleanup)
+                    .disabled(selectedSnapshotCount == 0 || store.isRunningTMSnapshotCleanup)
                 }
                 .padding(.top, 2)
             }
@@ -301,17 +301,17 @@ struct SystemToolboxView: View {
             VStack(spacing: 14) {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(leftPair) { kind in
-                        ToolboxActionCard(viewModel: viewModel, kind: kind)
+                        ToolboxActionCard(store: store, kind: kind)
                     }
                 }
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(midPair) { kind in
-                        ToolboxActionCard(viewModel: viewModel, kind: kind)
+                        ToolboxActionCard(store: store, kind: kind)
                     }
                 }
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(bottomPair) { kind in
-                        ToolboxActionCard(viewModel: viewModel, kind: kind)
+                        ToolboxActionCard(store: store, kind: kind)
                     }
                 }
             }
@@ -363,15 +363,15 @@ private struct SnapshotMetricPillCard: View {
 }
 
 private struct ToolboxActionCard: View {
-    @ObservedObject var viewModel: AppViewModel
+    @ObservedObject var store: SystemToolboxStore
     let kind: SystemMaintenanceActionKind
 
     private var isRunningThis: Bool {
-        viewModel.runningToolboxAction == kind
+        store.runningToolboxAction == kind
     }
 
     private var lastOutcome: SystemMaintenanceOutcome? {
-        viewModel.toolboxLastOutcomes[kind]
+        store.toolboxLastOutcomes[kind]
     }
 
     var body: some View {
@@ -430,7 +430,7 @@ private struct ToolboxActionCard: View {
             HStack {
                 Spacer()
                 Button {
-                    viewModel.triggerToolboxAction(kind)
+                    store.triggerToolboxAction(kind)
                 } label: {
                     HStack(spacing: 5) {
                         if isRunningThis {
@@ -444,7 +444,7 @@ private struct ToolboxActionCard: View {
                     }
                 }
                 .buttonStyle(SubtleSecondaryButtonStyle())
-                .disabled(viewModel.runningToolboxAction != nil)
+                .disabled(store.runningToolboxAction != nil)
             }
         }
         .padding(16)

@@ -132,6 +132,8 @@ final class DiskSpaceMonitor: ObservableObject {
 
     private var periodicTimer: Timer?
     private var isTaskInFlight: Bool = false
+    private var cachedTrashBytes: Int64 = 0
+    private var cachedTrashItemCount: Int = 0
 
     var isBelowAlertThreshold: Bool {
         guard lowSpaceThreshold != .disabled, snapshot.totalBytes > 0 else { return false }
@@ -167,7 +169,8 @@ final class DiskSpaceMonitor: ObservableObject {
         guard periodicTimer == nil else { return }
         let timer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshAsync()
+                // 后台定时轮询仅做亚毫秒级 APFS 卷元数据查询，复用缓存的废纸篓体积（废纸篓变动已由 TrashWatcher O_EVTONLY 事件精准驱动）
+                self?.refreshAsync(includeTrashSizing: false)
             }
         }
         // 允许系统合并定时器唤醒，将后台能耗降至接近零
@@ -180,17 +183,29 @@ final class DiskSpaceMonitor: ObservableObject {
         periodicTimer = nil
     }
 
-    /// 异步刷新宗卷容量与 ~/.Trash 废纸篓占用体积（全程后台队列执行，绝不阻塞主线程）
-    func refreshAsync() {
+    /// 异步刷新宗卷容量与（按需）~/.Trash 废纸篓占用体积（全程后台队列 + 磁盘 I/O 礼让执行，绝不阻塞主线程或拖慢其他应用）
+    func refreshAsync(includeTrashSizing: Bool = true) {
         guard !isTaskInFlight else { return }
         isTaskInFlight = true
         isRefreshing = true
+        let prevTrashBytes = cachedTrashBytes
+        let prevTrashCount = cachedTrashItemCount
 
         Task {
             let latest = await Task.detached(priority: .utility) {
-                Self.queryVolumeMetrics(includeTrashSizing: true)
+                SystemResourceThrottle.withDiskIOThrottle {
+                    Self.queryVolumeMetrics(
+                        includeTrashSizing: includeTrashSizing,
+                        fallbackTrashBytes: prevTrashBytes,
+                        fallbackTrashItemCount: prevTrashCount
+                    )
+                }
             }.value
 
+            if includeTrashSizing {
+                self.cachedTrashBytes = latest.trashBytes
+                self.cachedTrashItemCount = latest.trashItemCount
+            }
             self.snapshot = latest
             self.isRefreshing = false
             self.isTaskInFlight = false
@@ -275,7 +290,9 @@ final class DiskSpaceMonitor: ObservableObject {
 
     nonisolated static func queryVolumeMetrics(
         at path: String = NSHomeDirectory(),
-        includeTrashSizing: Bool = false
+        includeTrashSizing: Bool = false,
+        fallbackTrashBytes: Int64 = 0,
+        fallbackTrashItemCount: Int = 0
     ) -> DiskCapacitySnapshot {
         let targetURL = URL(fileURLWithPath: path)
         let keys: Set<URLResourceKey> = [
@@ -297,8 +314,8 @@ final class DiskSpaceMonitor: ObservableObject {
         let purgeable = max(0, importantAvail - strictFree)
         let used = max(0, total - importantAvail)
 
-        var trashTotalBytes: Int64 = 0
-        var trashCount: Int = 0
+        var trashTotalBytes: Int64 = fallbackTrashBytes
+        var trashCount: Int = fallbackTrashItemCount
 
         if includeTrashSizing {
             let trashURL = URL(fileURLWithPath: "\(NSHomeDirectory())/.Trash")
