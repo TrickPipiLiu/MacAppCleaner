@@ -237,5 +237,28 @@ struct CleanupHistoryView: View {
         } message: {
             Text("清空后将移除列表中的历史路径台账，但系统废纸篓内尚未清倒的文件仍会完好保留。")
         }
+        .confirmationDialog(
+            "确认还原至高危系统目录？",
+            isPresented: Binding(
+                get: { viewModel.pendingHighRiskRestore != nil },
+                set: { if !$0 { viewModel.cancelPendingHighRiskRestore() } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("确认还原并请求管理员授权", role: .destructive) {
+                Task {
+                    await viewModel.confirmPendingHighRiskRestore()
+                }
+            }
+            Button("取消", role: .cancel) {
+                viewModel.cancelPendingHighRiskRestore()
+            }
+        } message: {
+            if let req = viewModel.pendingHighRiskRestore {
+                let previewPaths = req.highRiskPaths.prefix(3).joined(separator: "\n")
+                let moreSuffix = req.highRiskPaths.count > 3 ? "\n…等共 \(req.highRiskPaths.count) 处系统路径" : ""
+                Text("本次还原包含系统级后台服务、特权助手或安装收据目录，将继续请求管理员密码并恢复 root:wheel 属主：\n\(previewPaths)\(moreSuffix)\n\n请确认这些文件来源可信后再继续。")
+            }
+        }
     }
 }

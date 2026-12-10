@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Darwin
 
 /// 清理结果汇总
 struct CleanupExecutionResult {
@@ -268,49 +269,201 @@ enum CleanerService {
         try? FileManager.default.removeItem(at: historyFileURL)
     }
 
-    /// 将废纸篓中的指定清理条目安全放回原处（严格校验源路径位于废纸篓、禁止覆盖同名新文件、必要时单次提权归位）
+    /// 高危系统级恢复目录前缀（需要 root 权限与属主归位，恢复前必须向用户弹出高危确认对话框）
+    static let privilegedSystemRestorePrefixes: [String] = [
+        "/Library/LaunchDaemons/",
+        "/Library/LaunchAgents/",
+        "/Library/PrivilegedHelperTools/",
+        "/var/db/receipts/",
+        "/private/var/db/receipts/"
+    ]
+
+    /// 判断恢复目标是否落入需要 root 提权的高危系统自启或安装收据目录
+    static func isPrivilegedSystemRestorePath(_ rawPath: String) -> Bool {
+        let std = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+        let resolved = resolveDestinationPathSafely(std)
+        return privilegedSystemRestorePrefixes.contains { prefix in
+            std.hasPrefix(prefix) || resolved.hasPrefix(prefix)
+        }
+    }
+
+    /// 沿父目录链向上定位最深已存在祖先并解析其真实物理路径，防止不存在的目标借父目录符号链接逃逸到系统目录
+    static func resolveDestinationPathSafely(_ rawPath: String) -> String {
+        let fm = FileManager.default
+        let stdURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+        var cursor = stdURL
+        var trailingComponents: [String] = []
+
+        while cursor.path != "/" && !fm.fileExists(atPath: cursor.path) {
+            trailingComponents.append(cursor.lastPathComponent)
+            cursor.deleteLastPathComponent()
+        }
+
+        var resolved = cursor.resolvingSymlinksInPath()
+        for comp in trailingComponents.reversed() {
+            resolved.appendPathComponent(comp)
+        }
+        return resolved.standardizedFileURL.path
+    }
+
+    /// 针对清理审计日志的「放回原处」目标路径执行防篡改与防软链逃逸白名单校验（返回 nil 表示安全放行）
+    static func validateRestoreDestination(
+        originalPath: String,
+        category: String,
+        homeDir: String = NSHomeDirectory()
+    ) -> String? {
+        if originalPath.isEmpty || originalPath.contains("\0") {
+            return "安全拦截：目标路径为空或包含非法空字节"
+        }
+
+        let dstURL = URL(fileURLWithPath: originalPath).standardizedFileURL
+        let dstStd = dstURL.path
+        guard !dstStd.isEmpty, dstStd != "/" else {
+            return "安全拦截：禁止还原至根目录"
+        }
+
+        let dstResolved = resolveDestinationPathSafely(dstStd)
+        let protectedRoots = SafetyGuard.protectedContainerRoots(homeDir: homeDir)
+        if protectedRoots.contains(dstStd) || protectedRoots.contains(dstResolved) {
+            return "安全拦截：目标路径命中受保护核心父目录或敏感凭证 (\(dstStd))"
+        }
+
+        for prefix in SafetyGuard.forbiddenPathPrefixes {
+            if dstStd == prefix || dstStd.hasPrefix(prefix + "/")
+                || dstResolved == prefix || dstResolved.hasPrefix(prefix + "/") {
+                return "安全拦截：目标路径位于系统核心只读或禁区 (\(prefix))"
+            }
+        }
+
+        if SafetyGuard.protectedVaultExtensions.contains(dstURL.pathExtension.lowercased()) {
+            return "安全拦截：禁止覆盖或还原至密码保险箱与钥匙串数据库 (\(dstStd))"
+        }
+
+        // 放行自动化自检夹具路径（仅限系统临时目录及 /private/tmp 下的 macappcleaner-* 沙盒）
+        let stdTmp = URL(fileURLWithPath: NSTemporaryDirectory()).standardizedFileURL.path
+        let resolvedTmp = URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath().path
+        let fixturePrefixes = [
+            "/private/tmp/macappcleaner-",
+            "/tmp/macappcleaner-",
+            stdTmp + "/macappcleaner-",
+            resolvedTmp + "/macappcleaner-"
+        ]
+        if fixturePrefixes.contains(where: { dstStd.hasPrefix($0) || dstResolved.hasPrefix($0) }) {
+            return nil
+        }
+
+        // 1. 常规可清理作用域：通过 SafetyGuard 正向白名单复核
+        let resolvedURL = URL(fileURLWithPath: dstResolved)
+        if SafetyGuard.rejectionReason(for: resolvedURL, homeDir: homeDir) == nil {
+            return nil
+        }
+
+        let stdHome = URL(fileURLWithPath: homeDir).standardizedFileURL.path
+        let resolvedHome = URL(fileURLWithPath: homeDir).resolvingSymlinksInPath().path
+
+        // 2. 拖放自 ~/Downloads 或 ~/Desktop 的 .app 卸载/瘦身备份（原位置此时已不存在，无法再检查 Contents/Info.plist）
+        if (category == LeftoverCategory.appBundle.rawValue || category == LeftoverCategory.universalBinaryBackup.rawValue),
+           dstURL.pathExtension.lowercased() == "app",
+           !dstStd.dropLast(4).lowercased().contains(".app/") {
+            let externalAppRoots = Set([stdHome, resolvedHome].flatMap { ["\($0)/Downloads/", "\($0)/Desktop/"] })
+            if externalAppRoots.contains(where: { dstStd.hasPrefix($0) || dstResolved.hasPrefix($0) }) {
+                return nil
+            }
+        }
+
+        // 3. 大文件 / 重复文件 / 空间透视 / 本地工程构建产物：允许还原至用户主目录下非敏感子目录（禁止 ~/Library、~/.Trash、~/.ssh 等）
+        let userContentCategories: Set<String> = [
+            LeftoverCategory.largeFile.rawValue,
+            LeftoverCategory.duplicateFile.rawValue,
+            LeftoverCategory.spaceLensItem.rawValue,
+            LeftoverCategory.projectBuildArtifact.rawValue
+        ]
+        if userContentCategories.contains(category) {
+            let bannedUserPrefixes = Set([stdHome, resolvedHome].flatMap { h in
+                [
+                    "\(h)/Library/",
+                    "\(h)/.Trash/",
+                    "\(h)/.ssh/",
+                    "\(h)/.gnupg/",
+                    "\(h)/.aws/",
+                    "\(h)/.kube/"
+                ]
+            })
+            let insideUserHome = dstResolved.hasPrefix(stdHome + "/") || dstResolved.hasPrefix(resolvedHome + "/")
+            let insideExternalVolume = dstResolved.hasPrefix("/Volumes/") && dstResolved != "/Volumes"
+            if (insideUserHome || insideExternalVolume)
+                && !bannedUserPrefixes.contains(where: { dstStd.hasPrefix($0) || dstResolved.hasPrefix($0) }) {
+                return nil
+            }
+        }
+
+        return "安全拦截：目标路径未通过还原白名单校验 (\(dstStd))"
+    }
+
+    /// 将废纸篓中的指定清理条目安全放回原处（严格校验源路径位于废纸篓且非软链、目标通过防篡改白名单校验、禁止覆盖同名新文件、必要时单次提权归位）
     static func restoreEntriesFromTrash(
         entries: [CleanupRecord.TrashedEntry],
         trashRootDir: String = "\(NSHomeDirectory())/.Trash",
+        homeDir: String = NSHomeDirectory(),
         allowAdminPrompt: Bool = true
     ) -> RestoreExecutionResult {
         let fm = FileManager.default
         let stdTrashPrefix = URL(fileURLWithPath: trashRootDir).standardizedFileURL.path + "/"
-
-        let coreBlockedRestorePrefixes = [
-            "/System/", "/usr/bin/", "/usr/sbin/", "/usr/lib/", "/bin/", "/sbin/", "/private/etc/", "/etc/", "/dev/"
-        ]
+        let resolvedTrashPrefix = URL(fileURLWithPath: trashRootDir).resolvingSymlinksInPath().path + "/"
 
         var restoredSet = Set<String>()
         var restoredBytes: Int64 = 0
         var restoredApp = false
         var failed: [(String, String)] = []
-        var privilegedRestoreQueue: [CleanupRecord.TrashedEntry] = []
+        var privilegedRestoreQueue: [(entry: CleanupRecord.TrashedEntry, resolvedDst: String)] = []
 
         for entry in entries where entry.restoredAt == nil {
+            guard !entry.trashedPath.contains("\0"), !entry.originalPath.contains("\0") else {
+                failed.append((entry.originalPath, "安全拦截：路径包含非法空字节"))
+                continue
+            }
+
             let srcURL = URL(fileURLWithPath: entry.trashedPath)
-            let dstURL = URL(fileURLWithPath: entry.originalPath)
             let srcStd = srcURL.standardizedFileURL.path
-            let dstStd = dstURL.standardizedFileURL.path
 
             guard srcStd.hasPrefix(stdTrashPrefix) else {
                 failed.append((entry.originalPath, "安全拦截：源文件路径不在废纸篓目录内 (\(srcStd))"))
                 continue
             }
-            guard !dstStd.isEmpty, dstStd != "/",
-                  !coreBlockedRestorePrefixes.contains(where: { dstStd.hasPrefix($0) }) else {
-                failed.append((entry.originalPath, "安全拦截：目标路径位于系统核心只读区 (\(dstStd))"))
-                continue
-            }
-            guard fm.fileExists(atPath: srcStd) else {
+
+            // 先用 lstat 检查废纸篓内源对象，严禁还原符号链接（防止篡改历史 JSON 借软链覆盖或迁移系统文件）
+            var srcStat = stat()
+            guard lstat(srcStd, &srcStat) == 0 else {
                 failed.append((entry.originalPath, "该文件已不在废纸篓中（可能已清倒废纸篓或已手动移走）"))
                 continue
             }
+            if (srcStat.st_mode & S_IFMT) == S_IFLNK {
+                failed.append((entry.originalPath, "安全拦截：拒绝还原废纸篓中的符号链接源对象 (\(srcStd))"))
+                continue
+            }
+
+            let srcResolved = srcURL.resolvingSymlinksInPath().path
+            guard srcResolved.hasPrefix(resolvedTrashPrefix) else {
+                failed.append((entry.originalPath, "安全拦截：源文件真实路径越出废纸篓边界 (\(srcResolved))"))
+                continue
+            }
+
+            if let rejectReason = validateRestoreDestination(
+                originalPath: entry.originalPath,
+                category: entry.category,
+                homeDir: homeDir
+            ) {
+                failed.append((entry.originalPath, rejectReason))
+                continue
+            }
+
+            let dstResolved = resolveDestinationPathSafely(entry.originalPath)
+            let dstURL = URL(fileURLWithPath: dstResolved)
             let isUniversalBackupSwap = (entry.category == LeftoverCategory.universalBinaryBackup.rawValue)
-                && dstStd.lowercased().hasSuffix(".app")
+                && dstResolved.lowercased().hasSuffix(".app")
 
             if !isUniversalBackupSwap {
-                guard !fm.fileExists(atPath: dstStd) else {
+                guard !fm.fileExists(atPath: dstResolved) else {
                     failed.append((entry.originalPath, "原位置已存在同名新文件，为防覆盖当前数据未自动替换"))
                     continue
                 }
@@ -322,7 +475,7 @@ enum CleanerService {
                     try fm.createDirectory(at: dstParentURL, withIntermediateDirectories: true)
                 }
 
-                if isUniversalBackupSwap && fm.fileExists(atPath: dstStd) {
+                if isUniversalBackupSwap && fm.fileExists(atPath: dstResolved) {
                     // 原子回滚：先将瘦身后的 .app 移至同目录临时位，再把废纸篓中的原版双架构 .app 归位，成功后移除瘦身版
                     let tempAsideURL = dstParentURL.appendingPathComponent(".macappcleaner-restore-swap-\(UUID().uuidString).app")
                     try fm.moveItem(at: dstURL, to: tempAsideURL)
@@ -344,7 +497,7 @@ enum CleanerService {
                 }
             } catch {
                 if allowAdminPrompt {
-                    privilegedRestoreQueue.append(entry)
+                    privilegedRestoreQueue.append((entry, dstResolved))
                 } else {
                     failed.append((entry.originalPath, error.localizedDescription))
                 }
@@ -354,9 +507,10 @@ enum CleanerService {
         if !privilegedRestoreQueue.isEmpty && allowAdminPrompt {
             let discardStamp = Int(Date().timeIntervalSince1970)
             var itemCommands: [String] = []
-            for (idx, entry) in privilegedRestoreQueue.enumerated() {
+            for (idx, item) in privilegedRestoreQueue.enumerated() {
+                let entry = item.entry
                 let srcStd = URL(fileURLWithPath: entry.trashedPath).standardizedFileURL.path
-                let dstStd = URL(fileURLWithPath: entry.originalPath).standardizedFileURL.path
+                let dstStd = item.resolvedDst
                 let parentStd = URL(fileURLWithPath: dstStd).deletingLastPathComponent().path
                 let isUniversalSwap = (entry.category == LeftoverCategory.universalBinaryBackup.rawValue)
                     && dstStd.lowercased().hasSuffix(".app")
@@ -372,11 +526,7 @@ enum CleanerService {
                     stepParts.append("/bin/mv -n -- \(shellEscape(srcStd)) \(shellEscape(dstStd))")
                 }
 
-                if dstStd.hasPrefix("/Library/LaunchDaemons/")
-                    || dstStd.hasPrefix("/Library/LaunchAgents/")
-                    || dstStd.hasPrefix("/Library/PrivilegedHelperTools/")
-                    || dstStd.hasPrefix("/var/db/receipts/")
-                    || dstStd.hasPrefix("/private/var/db/receipts/") {
+                if isPrivilegedSystemRestorePath(dstStd) {
                     stepParts.append("/usr/sbin/chown -Rh 0:0 -- \(shellEscape(dstStd)) >/dev/null 2>&1 || true")
                 }
                 itemCommands.append("(\(stepParts.joined(separator: " && ")))")
@@ -386,8 +536,9 @@ enum CleanerService {
             let adminRes = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: cmd)
             let errMsg = adminRes.errorMessage ?? "管理员授权已取消或无写入权限"
 
-            for entry in privilegedRestoreQueue {
-                let dstStd = URL(fileURLWithPath: entry.originalPath).standardizedFileURL.path
+            for item in privilegedRestoreQueue {
+                let entry = item.entry
+                let dstStd = item.resolvedDst
                 let srcStd = URL(fileURLWithPath: entry.trashedPath).standardizedFileURL.path
                 if fm.fileExists(atPath: dstStd) && !fm.fileExists(atPath: srcStd) {
                     restoredSet.insert(entry.trashedPath)

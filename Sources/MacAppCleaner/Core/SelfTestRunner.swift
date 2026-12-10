@@ -245,6 +245,7 @@ enum SelfTestRunner {
         appendMemoryPressureAndGentleQuitSafetyCheck(into: &entries)
         appendReviewHardeningRegressionCheck(into: &entries)
         appendSecondReviewHardeningCheck(into: &entries)
+        appendPhase1SecurityHardeningCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -2223,6 +2224,123 @@ enum SelfTestRunner {
                     domain: .dynamicFixtures,
                     title: "二轮深度审查回归夹具测试",
                     targetDescription: fakeHome.path,
+                    expectedOutcome: "正常运行",
+                    actualDetail: "夹具异常：\(error.localizedDescription)",
+                    passed: false
+                )
+            )
+        }
+    }
+
+    private static func appendPhase1SecurityHardeningCheck(into entries: inout [SafetyCheckEntry]) {
+        let fm = FileManager.default
+        let sandboxRoot = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent("macappcleaner-p0-hardening-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: sandboxRoot) }
+
+        do {
+            let mockTrash = sandboxRoot.appendingPathComponent(".Trash")
+            let mockHome = sandboxRoot.appendingPathComponent("Home")
+            let mockCaches = mockHome.appendingPathComponent("Library/Caches")
+            try fm.createDirectory(at: mockTrash, withIntermediateDirectories: true)
+            try fm.createDirectory(at: mockCaches, withIntermediateDirectories: true)
+
+            // P0-1：AdminScriptRunner Base64 载荷防 AppleScript 字面量注入 + 空命令/空字节拦截
+            let trickyCmd = "/bin/mv -- '/tmp/a\"b\\c\n$(id)' '/tmp/out'"
+            let inlineScript = AdminScriptRunner.buildInlinePrivilegedAppleScriptSource(shellCommand: trickyCmd)
+            let p01InlineOK = (inlineScript != nil)
+                && (inlineScript?.contains("base64 -d | /bin/sh") == true)
+                && (inlineScript?.contains("\n") == false)
+                && (inlineScript?.contains("$(id)") == false)
+            let p01EmptyBlocked = (AdminScriptRunner.buildInlinePrivilegedAppleScriptSource(shellCommand: "") == nil)
+            let p01NulBlocked = (AdminScriptRunner.buildInlinePrivilegedAppleScriptSource(shellCommand: "echo hi\0rm") == nil)
+            let p01OK = p01InlineOK && p01EmptyBlocked && p01NulBlocked
+
+            // P0-2：废纸篓还原防符号链接源、防篡改目标路径、防父目录软链逃逸 + 高危系统目录标识
+            let realSecretFile = sandboxRoot.appendingPathComponent("secret.txt")
+            try Data("do-not-move".utf8).write(to: realSecretFile)
+            let trashSymlink = mockTrash.appendingPathComponent("evil-link.cache")
+            try fm.createSymbolicLink(at: trashSymlink, withDestinationURL: realSecretFile)
+            let symlinkRestoreTarget = sandboxRoot.appendingPathComponent("restored-secret.txt")
+
+            let symlinkRes = CleanerService.restoreEntriesFromTrash(
+                entries: [
+                    CleanupRecord.TrashedEntry(
+                        originalPath: symlinkRestoreTarget.path,
+                        trashedPath: trashSymlink.path,
+                        category: "缓存",
+                        sizeBytes: 11
+                    )
+                ],
+                trashRootDir: mockTrash.path,
+                homeDir: mockHome.path,
+                allowAdminPrompt: false
+            )
+            let p02SymlinkBlocked = symlinkRes.restoredCount == 0
+                && fm.fileExists(atPath: realSecretFile.path)
+                && !fm.fileExists(atPath: symlinkRestoreTarget.path)
+
+            let etcBlocked = CleanerService.validateRestoreDestination(
+                originalPath: "/private/etc/evil.conf",
+                category: "缓存",
+                homeDir: mockHome.path
+            ) != nil
+            let keychainBlocked = CleanerService.validateRestoreDestination(
+                originalPath: "\(mockHome.path)/Library/Keychains/login.keychain-db",
+                category: LeftoverCategory.largeFile.rawValue,
+                homeDir: mockHome.path
+            ) != nil
+            let escapeParentLink = mockCaches.appendingPathComponent("etc-escape")
+            try fm.createSymbolicLink(at: escapeParentLink, withDestinationURL: URL(fileURLWithPath: "/private/etc"))
+            let parentEscapeBlocked = CleanerService.validateRestoreDestination(
+                originalPath: escapeParentLink.appendingPathComponent("pwn.conf").path,
+                category: "缓存",
+                homeDir: mockHome.path
+            ) != nil
+            let highRiskFlagOK = CleanerService.isPrivilegedSystemRestorePath("/Library/LaunchDaemons/com.demo.agent.plist")
+                && CleanerService.isPrivilegedSystemRestorePath("/var/db/receipts/com.demo.pkg.plist")
+                && !CleanerService.isPrivilegedSystemRestorePath("\(mockHome.path)/Library/Caches/com.demo.cache")
+            let p02OK = p02SymlinkBlocked && etcBlocked && keychainBlocked && parentEscapeBlocked && highRiskFlagOK
+
+            // P0-3：架构瘦身单应用独立事务脚本保留原始 uid:gid（chown -h）与失败自动回滚分支
+            let script = UniversalBinaryScanner.buildPrivilegedAppThinningScript(
+                appPath: "/Applications/Demo.app",
+                backupPath: "/Users/demo/.Trash/Demo-backup.app",
+                fileSwaps: [
+                    UniversalBinaryScanner.PrivilegedFileSwap(
+                        stagedTempPath: "/tmp/stage/thin-0",
+                        targetDestPath: "/Applications/Demo.app/Contents/MacOS/Demo",
+                        originalUID: 501,
+                        originalGID: 20
+                    )
+                ],
+                backupOwnerUID: 501,
+                backupOwnerGID: 20
+            )
+            let p03OK = script.contains("/usr/sbin/chown -h 501:20")
+                && !script.contains("/usr/sbin/chown 0:0")
+                && script.contains("/bin/cp -cR -- '/Users/demo/.Trash/Demo-backup.app' '/Applications/Demo.app'")
+                && script.contains("/usr/sbin/chown -Rh 501:20")
+
+            let ok = p01OK && p02OK && p03OK
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "P0 安全加固回归：Base64 提权防注入、废纸篓还原防软链/篡改与瘦身事务回滚校验",
+                    targetDescription: "AdminScriptRunner Base64 + CleanerService 还原白名单/lstat + UniversalBinary 属主保留与自动回滚",
+                    expectedOutcome: "阻断注入与软链穿透，保留原属主并具备失败回滚",
+                    actualDetail: ok
+                        ? "P0-1 提权 Base64 编码、P0-2 废纸篓还原软链/父目录逃逸/高危系统路径校验与 P0-3 瘦身原属主事务回滚全部通过"
+                        : "P0 安全加固回归失败（P0-1:\(p01OK), P0-2:\(p02OK), P0-3:\(p03OK)）",
+                    passed: ok
+                )
+            )
+        } catch {
+            entries.append(
+                SafetyCheckEntry(
+                    domain: .dynamicFixtures,
+                    title: "P0 安全加固回归夹具测试",
+                    targetDescription: sandboxRoot.path,
                     expectedOutcome: "正常运行",
                     actualDetail: "夹具异常：\(error.localizedDescription)",
                     passed: false

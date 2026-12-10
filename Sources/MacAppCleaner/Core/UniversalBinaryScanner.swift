@@ -510,7 +510,53 @@ enum UniversalBinaryScanner {
         }
     }
 
-    // MARK: - 批量无损架构瘦身执行器（支持 APFS 零拷贝废纸篓原版备份 + 单次提权原子替换）
+    // MARK: - 批量无损架构瘦身执行器（支持 APFS 零拷贝废纸篓原版备份 + 单应用独立事务提权替换与自动回滚）
+
+    struct PrivilegedFileSwap {
+        let stagedTempPath: String
+        let targetDestPath: String
+        let originalUID: uid_t
+        let originalGID: gid_t
+    }
+
+    /// 为单款应用构造独立事务脚本：先 APFS 克隆备份，再逐文件替换并保留原属主 uid:gid（chown -h）；任一步失败自动从备份无损回滚且不连坐其他应用
+    static func buildPrivilegedAppThinningScript(
+        appPath: String,
+        backupPath: String?,
+        fileSwaps: [PrivilegedFileSwap],
+        backupOwnerUID: uid_t,
+        backupOwnerGID: gid_t
+    ) -> String {
+        var lines: [String] = []
+        lines.append("(")
+        lines.append("  app_ok=1")
+
+        if let backupPath {
+            lines.append("  if (/bin/cp -cR -- \(shellQuote(appPath)) \(shellQuote(backupPath)) || /bin/cp -R -- \(shellQuote(appPath)) \(shellQuote(backupPath))); then")
+            lines.append("    /usr/sbin/chown -Rh \(backupOwnerUID):\(backupOwnerGID) -- \(shellQuote(backupPath)) >/dev/null 2>&1 || true")
+            lines.append("  else")
+            lines.append("    app_ok=0")
+            lines.append("  fi")
+        }
+
+        let swapSteps = fileSwaps.map { swap in
+            "(/bin/mv -f -- \(shellQuote(swap.stagedTempPath)) \(shellQuote(swap.targetDestPath)) && (/usr/sbin/chown -h \(swap.originalUID):\(swap.originalGID) -- \(shellQuote(swap.targetDestPath)) >/dev/null 2>&1 || true))"
+        }
+        let swapChain = swapSteps.joined(separator: " && ")
+
+        lines.append("  if [ \"$app_ok\" -eq 1 ]; then")
+        lines.append("    if ! (\(swapChain)); then")
+        if let backupPath {
+            lines.append("      /bin/rm -rf -- \(shellQuote(appPath)) >/dev/null 2>&1 || true")
+            lines.append("      if (/bin/cp -cR -- \(shellQuote(backupPath)) \(shellQuote(appPath)) || /bin/cp -R -- \(shellQuote(backupPath)) \(shellQuote(appPath))) >/dev/null 2>&1; then")
+            lines.append("        /bin/rm -rf -- \(shellQuote(backupPath)) >/dev/null 2>&1 || true")
+            lines.append("      fi")
+        }
+        lines.append("    fi")
+        lines.append("  fi")
+        lines.append(")")
+        return lines.joined(separator: "\n")
+    }
 
     static func executeThinning(
         candidates: [UniversalThinCandidateApp],
@@ -523,7 +569,12 @@ enum UniversalBinaryScanner {
         let fm = FileManager.default
         let stagingRoot = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("macappcleaner-lipo-\(UUID().uuidString)")
-        try? fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        try? fm.createDirectory(
+            at: stagingRoot,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        _ = chmod(stagingRoot.path, 0o700)
         defer { try? fm.removeItem(at: stagingRoot) }
 
         let stamp = Int(Date().timeIntervalSince1970)
@@ -535,7 +586,7 @@ enum UniversalBinaryScanner {
         struct PrivilegedAppPlan {
             let candidate: UniversalThinCandidateApp
             let backupDestPath: String?
-            let fileSwaps: [(stagedTempPath: String, targetDestPath: String)]
+            let fileSwaps: [PrivilegedFileSwap]
             let savedBytes: Int64
         }
         var privilegedPlans: [PrivilegedAppPlan] = []
@@ -549,14 +600,28 @@ enum UniversalBinaryScanner {
                 continue
             }
 
-            // 1. 先在 /tmp 暂存目录把所有待瘦身 Mach-O 切片全部提取并校验成功，若任一文件异常则整款应用零改动回退
+            // 1. 先在 0700 私有暂存目录把所有待瘦身 Mach-O 切片全部提取并校验成功，若任一文件异常则整款应用零改动回退
             let appStageDir = stagingRoot.appendingPathComponent("app-\(appIdx)")
-            try? fm.createDirectory(at: appStageDir, withIntermediateDirectories: true)
+            try? fm.createDirectory(
+                at: appStageDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            _ = chmod(appStageDir.path, 0o700)
 
-            var stagedPairs: [(stagedPath: String, destPath: String, saved: Int64)] = []
+            var stagedPairs: [(stagedPath: String, destPath: String, saved: Int64, origUID: uid_t, origGID: gid_t)] = []
             var stageFailedReason: String? = nil
 
             for (binIdx, binEntry) in cand.binaryEntries.enumerated() {
+                var origStat = stat()
+                guard lstat(binEntry.fullPath, &origStat) == 0 else {
+                    stageFailedReason = "无法读取原二进制文件属主属性：\(binEntry.relativePath)"
+                    break
+                }
+                if (origStat.st_mode & S_IFMT) == S_IFLNK {
+                    continue
+                }
+
                 let stagedFile = appStageDir.appendingPathComponent("thin-\(binIdx)").path
                 do {
                     let newSize = try extractNativeArchitectureFile(
@@ -566,7 +631,7 @@ enum UniversalBinaryScanner {
                     )
                     let saved = max(0, binEntry.originalBytes - newSize)
                     guard saved > 0 else { continue }
-                    stagedPairs.append((stagedFile, binEntry.fullPath, saved))
+                    stagedPairs.append((stagedFile, binEntry.fullPath, saved, origStat.st_uid, origStat.st_gid))
                 } catch {
                     stageFailedReason = error.localizedDescription
                     break
@@ -643,7 +708,14 @@ enum UniversalBinaryScanner {
                     PrivilegedAppPlan(
                         candidate: cand,
                         backupDestPath: backupOriginalAppToTrash ? backupTrashPath : nil,
-                        fileSwaps: stagedPairs.map { ($0.stagedPath, $0.destPath) },
+                        fileSwaps: stagedPairs.map {
+                            PrivilegedFileSwap(
+                                stagedTempPath: $0.stagedPath,
+                                targetDestPath: $0.destPath,
+                                originalUID: $0.origUID,
+                                originalGID: $0.origGID
+                            )
+                        },
                         savedBytes: appSavedBytes
                     )
                 )
@@ -652,36 +724,37 @@ enum UniversalBinaryScanner {
             }
         }
 
-        // 3. 对需要 root 权限写入的应用合并发起单次系统密码授权（全程仅使用 /bin/cp、/bin/mv、/usr/sbin/chown，零依赖命令行开发者工具）
+        // 3. 对需要 root 权限写入的应用合并发起单次系统密码授权（单应用独立事务 + 保留原 uid:gid + 失败自动回滚）
         if !privilegedPlans.isEmpty && allowAdminPrompt {
             let uid = getuid()
             let gid = getgid()
-            var shellParts: [String] = []
+            var appScripts: [String] = []
 
             for plan in privilegedPlans {
                 let appPath = plan.candidate.app.bundleURL.standardizedFileURL.path
-                if let backupPath = plan.backupDestPath {
-                    shellParts.append("(/bin/cp -cR -- \(shellQuote(appPath)) \(shellQuote(backupPath)) || /bin/cp -R -- \(shellQuote(appPath)) \(shellQuote(backupPath)))")
-                    shellParts.append("/usr/sbin/chown -Rh \(uid):\(gid) -- \(shellQuote(backupPath)) >/dev/null 2>&1 || true")
-                }
-                for swap in plan.fileSwaps {
-                    shellParts.append("/bin/mv -f -- \(shellQuote(swap.stagedTempPath)) \(shellQuote(swap.targetDestPath))")
-                    shellParts.append("/usr/sbin/chown 0:0 -- \(shellQuote(swap.targetDestPath)) >/dev/null 2>&1 || true")
-                }
+                appScripts.append(
+                    buildPrivilegedAppThinningScript(
+                        appPath: appPath,
+                        backupPath: plan.backupDestPath,
+                        fileSwaps: plan.fileSwaps,
+                        backupOwnerUID: uid,
+                        backupOwnerGID: gid
+                    )
+                )
             }
 
-            let fullCmd = shellParts.joined(separator: " && ")
+            let fullCmd = appScripts.joined(separator: "\n") + "\ntrue"
             let adminRes = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: fullCmd)
-            let authErr = adminRes.errorMessage ?? "管理员授权已取消"
+            let authErr = adminRes.errorMessage ?? "管理员授权已取消或瘦身事务已自动回滚"
 
             for plan in privilegedPlans {
                 let appPath = plan.candidate.app.bundleURL.standardizedFileURL.path
-                // 检查暂存文件是否已被 mv 移走以确认提权命令执行成功
                 let allMoved = plan.fileSwaps.allSatisfy { !fm.fileExists(atPath: $0.stagedTempPath) }
-                if allMoved {
+                let backupIntact = plan.backupDestPath.map { fm.fileExists(atPath: $0) } ?? true
+                if allMoved && backupIntact {
                     succeededAppsCount += 1
                     totalSavedBytes += plan.savedBytes
-                    if let backupPath = plan.backupDestPath, fm.fileExists(atPath: backupPath) {
+                    if let backupPath = plan.backupDestPath {
                         historyEntries.append(
                             CleanupRecord.TrashedEntry(
                                 originalPath: appPath,

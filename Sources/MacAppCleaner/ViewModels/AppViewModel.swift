@@ -80,6 +80,14 @@ struct StatusBanner: Identifiable {
     let detail: String
 }
 
+struct PendingHighRiskRestoreRequest: Identifiable {
+    let id = UUID()
+    let recordID: UUID
+    let entries: [CleanupRecord.TrashedEntry]
+    let label: String
+    let highRiskPaths: [String]
+}
+
 /// 跨线程协作取消令牌，供大文件/重复文件后台扫描随时中止磁盘枚举与 SHA-256 哈希 I/O
 private final class LargeDupCancelBox: @unchecked Sendable {
     private let lock = NSLock()
@@ -226,6 +234,7 @@ final class AppViewModel: ObservableObject {
     @Published var isExecutingCleanup: Bool = false
     @Published var isRestoringHistory: Bool = false
     @Published var showClearHistoryConfirm: Bool = false
+    @Published var pendingHighRiskRestore: PendingHighRiskRestoreRequest? = nil
     @Published var statusBanner: StatusBanner?
     @Published var showAppUninstallConfirm: Bool = false
     @Published var showSystemJunkConfirm: Bool = false
@@ -1200,7 +1209,17 @@ final class AppViewModel: ObservableObject {
               let entry = historyRecords[rIdx].entries.first(where: { $0.trashedPath == trashedPath && $0.restoredAt == nil }) else {
             return
         }
-        await performHistoryRestore(recordID: recordID, targetEntries: [entry], label: URL(fileURLWithPath: entry.originalPath).lastPathComponent)
+        let label = URL(fileURLWithPath: entry.originalPath).lastPathComponent
+        if CleanerService.isPrivilegedSystemRestorePath(entry.originalPath) {
+            pendingHighRiskRestore = PendingHighRiskRestoreRequest(
+                recordID: recordID,
+                entries: [entry],
+                label: label,
+                highRiskPaths: [entry.originalPath]
+            )
+            return
+        }
+        await performHistoryRestore(recordID: recordID, targetEntries: [entry], label: label)
     }
 
     func restoreEntireHistoryBatch(recordID: UUID) async {
@@ -1210,7 +1229,29 @@ final class AppViewModel: ObservableObject {
         }
         let pending = record.entries.filter { $0.restoredAt == nil }
         guard !pending.isEmpty else { return }
+        let highRiskPaths = pending
+            .map(\.originalPath)
+            .filter { CleanerService.isPrivilegedSystemRestorePath($0) }
+        if !highRiskPaths.isEmpty {
+            pendingHighRiskRestore = PendingHighRiskRestoreRequest(
+                recordID: recordID,
+                entries: pending,
+                label: record.targetName,
+                highRiskPaths: highRiskPaths
+            )
+            return
+        }
         await performHistoryRestore(recordID: recordID, targetEntries: pending, label: record.targetName)
+    }
+
+    func confirmPendingHighRiskRestore() async {
+        guard let req = pendingHighRiskRestore else { return }
+        pendingHighRiskRestore = nil
+        await performHistoryRestore(recordID: req.recordID, targetEntries: req.entries, label: req.label)
+    }
+
+    func cancelPendingHighRiskRestore() {
+        pendingHighRiskRestore = nil
     }
 
     private func performHistoryRestore(
