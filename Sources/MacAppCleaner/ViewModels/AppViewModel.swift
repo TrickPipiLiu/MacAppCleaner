@@ -78,6 +78,7 @@ struct StatusBanner: Identifiable {
     let isWarning: Bool
     let title: String
     let detail: String
+    var undoRecordID: UUID? = nil
 }
 
 struct PendingHighRiskRestoreRequest: Identifiable {
@@ -594,6 +595,22 @@ final class AppViewModel: ObservableObject {
         Task {
             await scanLeftoversForSelectedApp()
         }
+    }
+
+    /// 支持应用列表键盘 ↑/↓ 导航：按当前可见排序列表边界钳制切换选中应用
+    @discardableResult
+    func selectAdjacentApp(offset: Int) -> InstalledApp? {
+        guard !displayedApps.isEmpty else { return nil }
+        let targetIndex: Int
+        if let currentID = selectedAppID,
+           let idx = displayedApps.firstIndex(where: { $0.id == currentID }) {
+            targetIndex = min(max(0, idx + offset), displayedApps.count - 1)
+        } else {
+            targetIndex = offset >= 0 ? 0 : (displayedApps.count - 1)
+        }
+        let targetApp = displayedApps[targetIndex]
+        selectApp(targetApp)
+        return targetApp
     }
 
     func scanLeftoversForSelectedApp() async {
@@ -1366,20 +1383,33 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - 通用结果横幅提示
 
+    /// 从悬浮 Toast 直接一键撤销最近一次清理批次，并在当前模块自动刷新视图状态
+    func undoCleanupFromToast(recordID: UUID) async {
+        await historyStore.restoreEntireHistoryBatch(recordID: recordID)
+        if selectedSection == .smartCare && hasScannedSmartCareOnce {
+            await runSmartCareScan()
+        } else if selectedSection == .systemJunk && hasScannedSystemJunkOnce {
+            await runSystemJunkScan()
+        }
+    }
+
     private func presentCleanupOutcome(_ outcome: CleanupExecutionResult, titlePrefix: String) {
         diskMonitor.refreshAsync()
+        let undoID = outcome.succeededCount > 0 ? outcome.record?.id : nil
         if outcome.failedItems.isEmpty {
             statusBanner = StatusBanner(
                 isWarning: false,
                 title: titlePrefix,
-                detail: "已将 \(outcome.succeededCount) 项安全移入废纸篓（预计可腾出 \(ByteFormatter.string(from: outcome.freedBytes))）。确认软件运行正常后清空废纸篓即可真正腾出磁盘空间，也可随时在「清理审计日志」一键放回原处。"
+                detail: "已将 \(outcome.succeededCount) 项安全移入废纸篓（预计可腾出 \(ByteFormatter.string(from: outcome.freedBytes))）。可直接点击「一键撤销」原位放回，或确认无误后清空废纸篓。",
+                undoRecordID: undoID
             )
         } else {
             let firstErr = outcome.failedItems.first?.reason ?? "部分项目未授权"
             statusBanner = StatusBanner(
                 isWarning: true,
                 title: "\(titlePrefix)（成功 \(outcome.succeededCount) 项，跳过 \(outcome.failedItems.count) 项）",
-                detail: "已移入废纸篓 \(ByteFormatter.string(from: outcome.freedBytes))（清空废纸篓后真正腾出空间）；跳过原因：\(firstErr)"
+                detail: "已移入废纸篓 \(ByteFormatter.string(from: outcome.freedBytes))；跳过原因：\(firstErr)",
+                undoRecordID: undoID
             )
         }
     }

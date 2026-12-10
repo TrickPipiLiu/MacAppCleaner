@@ -707,6 +707,8 @@ struct MetricSummaryCard: View {
                 Text(value)
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.18), value: value)
                     .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
@@ -739,6 +741,8 @@ struct StickyActionFooter: View {
     let selectedBytes: Int64
     let buttonTitle: String
     var isProcessing: Bool = false
+    var isDestructive: Bool = true
+    var buttonIcon: String = "trash.fill"
     let onExecute: () -> Void
 
     var body: some View {
@@ -781,14 +785,14 @@ struct StickyActionFooter: View {
                             ProgressView()
                                 .controlSize(.small)
                         } else {
-                            Image(systemName: "trash.fill")
+                            Image(systemName: buttonIcon)
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         Text(buttonTitle)
                             .lineLimit(1)
                     }
                 }
-                .buttonStyle(BrandPrimaryButtonStyle(isDestructive: true))
+                .buttonStyle(BrandPrimaryButtonStyle(isDestructive: isDestructive))
                 .fixedSize(horizontal: true, vertical: false)
                 .disabled(selectedCount == 0 || isProcessing)
             }

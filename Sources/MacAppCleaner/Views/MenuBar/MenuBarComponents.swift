@@ -6,6 +6,12 @@ import AppKit
 final class MenuBarUIState: ObservableObject {
     @Published var showSettings: Bool = false
     @Published var metricTab: MenuBarMetricTab = .memory
+    /// 当系统内存/CPU 处于正常态时默认折叠 Top 3 进程明细；用户点击可手动展开/收起
+    @Published var isProcessListManuallyExpanded: Bool = false
+
+    func shouldExpandTopProcesses(isPressureElevated: Bool, hasPendingAction: Bool) -> Bool {
+        isPressureElevated || hasPendingAction || isProcessListManuallyExpanded
+    }
 }
 
 enum MenuBarMetricTab: Equatable {

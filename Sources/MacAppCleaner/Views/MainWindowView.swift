@@ -172,6 +172,10 @@ struct MainWindowView: View {
                 if let banner = viewModel.statusBanner {
                     CleanupStatusToast(
                         banner: banner,
+                        onUndo: { recordID in
+                            viewModel.statusBanner = nil
+                            Task { await viewModel.undoCleanupFromToast(recordID: recordID) }
+                        },
                         onOpenHistory: {
                             viewModel.selectedSection = .history
                             viewModel.statusBanner = nil
@@ -641,7 +645,7 @@ private final class ToastAutoDismissController: ObservableObject {
     private var activeBannerID: UUID?
     private var dismissHandler: (() -> Void)?
 
-    func arm(bannerID: UUID, isWarning: Bool, onDismiss: @escaping () -> Void) {
+    func arm(bannerID: UUID, isWarning: Bool, hasUndo: Bool, onDismiss: @escaping () -> Void) {
         if activeBannerID == bannerID, timer != nil {
             dismissHandler = onDismiss
             return
@@ -649,7 +653,7 @@ private final class ToastAutoDismissController: ObservableObject {
         invalidate()
         activeBannerID = bannerID
         elapsedSeconds = 0
-        durationSeconds = isWarning ? 10.0 : 6.0
+        durationSeconds = isWarning ? 10.0 : (hasUndo ? 8.0 : 6.0)
         dismissHandler = onDismiss
 
         let newTimer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -679,6 +683,7 @@ private final class ToastAutoDismissController: ObservableObject {
 
 private struct CleanupStatusToast: View {
     let banner: StatusBanner
+    var onUndo: ((UUID) -> Void)? = nil
     let onOpenHistory: () -> Void
     let onDismiss: () -> Void
     @StateObject private var autoDismiss = ToastAutoDismissController()
@@ -704,6 +709,16 @@ private struct CleanupStatusToast: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 8) {
+                    if let undoRecordID = banner.undoRecordID, let onUndo {
+                        Button {
+                            autoDismiss.invalidate()
+                            onUndo(undoRecordID)
+                        } label: {
+                            Label("一键撤销", systemImage: "arrow.uturn.backward")
+                        }
+                        .buttonStyle(SubtleSecondaryButtonStyle())
+                    }
+
                     Button("打开废纸篓") {
                         PermissionManager.openTrashInFinder()
                     }
@@ -748,10 +763,20 @@ private struct CleanupStatusToast: View {
             autoDismiss.isHovering = inside
         }
         .onAppear {
-            autoDismiss.arm(bannerID: banner.id, isWarning: banner.isWarning, onDismiss: onDismiss)
+            autoDismiss.arm(
+                bannerID: banner.id,
+                isWarning: banner.isWarning,
+                hasUndo: banner.undoRecordID != nil,
+                onDismiss: onDismiss
+            )
         }
         .onChange(of: banner.id) { _, newID in
-            autoDismiss.arm(bannerID: newID, isWarning: banner.isWarning, onDismiss: onDismiss)
+            autoDismiss.arm(
+                bannerID: newID,
+                isWarning: banner.isWarning,
+                hasUndo: banner.undoRecordID != nil,
+                onDismiss: onDismiss
+            )
         }
         .onDisappear {
             autoDismiss.invalidate()

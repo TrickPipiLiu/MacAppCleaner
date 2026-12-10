@@ -1,8 +1,59 @@
 import SwiftUI
 import AppKit
 
+/// 应用卸载页专属局部键盘监听器（零 @State 宏，严格避让搜索框输入焦点与组合快捷键）
+@MainActor
+private final class AppUninstallerKeyMonitor: ObservableObject {
+    private var monitor: Any?
+
+    func attach(
+        onMoveUp: @escaping () -> Void,
+        onMoveDown: @escaping () -> Void,
+        onQuickLook: @escaping () -> Bool
+    ) {
+        detach()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags.contains(.command) || flags.contains(.control) || flags.contains(.option) {
+                return event
+            }
+            if let keyWindow = NSApp.keyWindow {
+                if keyWindow.attachedSheet != nil { return event }
+                if keyWindow.firstResponder is NSTextView { return event }
+            }
+
+            switch event.keyCode {
+            case 126: // ↑
+                onMoveUp()
+                return nil
+            case 125: // ↓
+                onMoveDown()
+                return nil
+            case 49: // Space
+                return onQuickLook() ? nil : event
+            default:
+                return event
+            }
+        }
+    }
+
+    func detach() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+}
+
 struct AppUninstallerView: View {
     @ObservedObject var viewModel: AppViewModel
+    @StateObject private var keyMonitor = AppUninstallerKeyMonitor()
 
     private var selectedLeftoverBytes: Int64 {
         viewModel.currentAppLeftovers.filter(\.isSelected).reduce(0) { $0 + $1.sizeBytes }
@@ -147,24 +198,33 @@ struct AppUninstallerView: View {
                             description: Text("请尝试清空搜索关键词，或点击右上角刷新重新扫描")
                         )
                     } else {
-                        ScrollView {
-                            LazyVStack(spacing: 7) {
-                                ForEach(viewModel.displayedApps) { app in
-                                    AppListRowCard(
-                                        app: app,
-                                        maxBytes: viewModel.displayedMaxAppBytes,
-                                        isSelected: viewModel.selectedAppID == app.id,
-                                        onSelect: {
-                                            viewModel.selectApp(app)
-                                        },
-                                        onIgnore: {
-                                            viewModel.ignoreInstalledApp(app)
-                                        }
-                                    )
+                        ScrollViewReader { scrollProxy in
+                            ScrollView {
+                                LazyVStack(spacing: 7) {
+                                    ForEach(viewModel.displayedApps) { app in
+                                        AppListRowCard(
+                                            app: app,
+                                            maxBytes: viewModel.displayedMaxAppBytes,
+                                            isSelected: viewModel.selectedAppID == app.id,
+                                            onSelect: {
+                                                viewModel.selectApp(app)
+                                            },
+                                            onIgnore: {
+                                                viewModel.ignoreInstalledApp(app)
+                                            }
+                                        )
+                                        .id(app.id)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 12)
+                            }
+                            .onChange(of: viewModel.selectedAppID) { _, newID in
+                                guard let newID else { return }
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    scrollProxy.scrollTo(newID, anchor: .center)
                                 }
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 12)
                         }
                     }
 
@@ -443,14 +503,16 @@ struct AppUninstallerView: View {
 
                         StickyActionFooter(
                             safetyHint: isResetOnlyMode
-                                ? "保本体清理模式：保留 .app 应用本体，仅将所选缓存、状态或配置移入废纸篓（随时可一键放回原处）"
-                                : "所有勾选项仅移入系统「废纸篓」并留存审计路径，绝不调用 rm 直接抹除",
+                                ? "保留应用本体 · 所选配置进废纸篓可还原"
+                                : "仅移入废纸篓并留存台账 · 随时可还原",
                             selectedCount: selectedLeftoverCount,
                             selectedBytes: selectedLeftoverBytes,
                             buttonTitle: viewModel.isExecutingCleanup
                                 ? "正在安全移入废纸篓..."
                                 : (isResetOnlyMode ? "清理所选配置并移入废纸篓" : "连根移入废纸篓"),
-                            isProcessing: viewModel.isExecutingCleanup
+                            isProcessing: viewModel.isExecutingCleanup,
+                            isDestructive: !isResetOnlyMode,
+                            buttonIcon: isResetOnlyMode ? "sparkles" : "trash.fill"
                         ) {
                             viewModel.showAppUninstallConfirm = true
                         }
@@ -490,6 +552,24 @@ struct AppUninstallerView: View {
             } else {
                 Text("若目标应用正在运行将自动先优雅退出；所有文件均进入系统废纸篓，误删可在「清理审计日志」一键放回原处。")
             }
+        }
+        .onAppear {
+            keyMonitor.attach(
+                onMoveUp: {
+                    viewModel.selectAdjacentApp(offset: -1)
+                },
+                onMoveDown: {
+                    viewModel.selectAdjacentApp(offset: 1)
+                },
+                onQuickLook: {
+                    guard let app = viewModel.selectedApp else { return false }
+                    QuickLookPreviewController.shared.togglePreview(path: app.bundleURL.path)
+                    return true
+                }
+            )
+        }
+        .onDisappear {
+            keyMonitor.detach()
         }
         .task {
             if viewModel.installedApps.isEmpty && !viewModel.isScanningApps {
@@ -754,49 +834,60 @@ struct LeftoverRowView: View {
         HStack(spacing: 12) {
             CheckToggleBox(isChecked: item.isSelected, action: onToggle)
 
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppTheme.subtleFill)
-                    .frame(width: 32, height: 32)
-                Image(systemName: item.category.symbolName)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(AppTheme.textSecondary)
-            }
-
-            VStack(alignment: .leading, spacing: 3.5) {
-                HStack(spacing: 8) {
-                    Text(item.fileName)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .lineLimit(1)
-
-                    StatusTagPill(text: item.category.rawValue, tone: .slate)
-
-                    if item.requiresAdmin {
-                        StatusTagPill(text: "系统级需授权", icon: "lock.fill", tone: .amber)
+            Button(action: onToggle) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(AppTheme.subtleFill)
+                            .frame(width: 32, height: 32)
+                        Image(systemName: item.category.symbolName)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(AppTheme.textSecondary)
                     }
+
+                    VStack(alignment: .leading, spacing: 3.5) {
+                        HStack(spacing: 8) {
+                            Text(item.fileName)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+
+                            StatusTagPill(text: item.category.rawValue, tone: .slate)
+
+                            if item.requiresAdmin {
+                                StatusTagPill(text: "系统级需授权", icon: "lock.fill", tone: .amber)
+                            }
+                        }
+
+                        Text(item.path)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(AppTheme.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Text(item.matchReason)
+                            .font(.system(size: 11))
+                            .foregroundStyle(item.confidence == .heuristic ? AppTheme.ochre : AppTheme.textSecondary)
+                    }
+
+                    Spacer(minLength: 10)
+
+                    Text(ByteFormatter.string(from: item.sizeBytes))
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textPrimary)
                 }
-
-                Text(item.path)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(AppTheme.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                Text(item.matchReason)
-                    .font(.system(size: 11))
-                    .foregroundStyle(item.confidence == .heuristic ? AppTheme.ochre : AppTheme.textSecondary)
+                .contentShape(Rectangle())
             }
-
-            Spacer(minLength: 10)
-
-            Text(ByteFormatter.string(from: item.sizeBytes))
-                .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(AppTheme.textPrimary)
+            .buttonStyle(.plain)
 
             FinderRevealButton(path: item.path, tooltip: "在访达中定位核实该文件")
         }
+        .interactiveHover(
+            cornerRadius: 8,
+            hoverFill: AppTheme.subtleFill.opacity(0.45),
+            hoverBorder: .clear
+        )
         .contentShape(Rectangle())
         .contextMenu {
             Button {

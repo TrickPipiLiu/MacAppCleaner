@@ -29,9 +29,20 @@ struct MenuBarContentView: View {
         let memSnap = memoryMonitor.snapshot
         let cpuSnap = cpuMonitor.snapshot
 
+        let isMemoryListExpanded = uiState.shouldExpandTopProcesses(
+            isPressureElevated: memSnap.pressureLevel != .normal,
+            hasPendingAction: memoryMonitor.pendingConfirmation != nil
+        )
+        let isCPUListExpanded = uiState.shouldExpandTopProcesses(
+            isPressureElevated: cpuSnap.loadLevel != .normal,
+            hasPendingAction: cpuMonitor.pendingQuitConsumer != nil
+        )
+
         let layoutSignature = [
             uiState.showSettings ? "S" : "M",
             uiState.metricTab == .memory ? "MEM" : "CPU",
+            isMemoryListExpanded ? "ME1" : "ME0",
+            isCPUListExpanded ? "CE1" : "CE0",
             diskMonitor.isBelowAlertThreshold ? "1" : "0",
             memoryMonitor.optimizationPlan != nil ? "1" : "0",
             memoryMonitor.pendingConfirmation != nil ? "1" : "0",
@@ -80,6 +91,7 @@ struct MenuBarContentView: View {
         }
         .onAppear {
             uiState.showSettings = false
+            uiState.isProcessListManuallyExpanded = false
             memoryMonitor.beginActiveObservation()
             cpuMonitor.beginActiveObservation()
             diskMonitor.refreshAsync()
@@ -96,6 +108,7 @@ struct MenuBarContentView: View {
         }
         .onDisappear {
             uiState.showSettings = false
+            uiState.isProcessListManuallyExpanded = false
             memoryMonitor.endActiveObservation()
             cpuMonitor.endActiveObservation()
             memoryMonitor.cancelPendingConfirmation()
@@ -483,68 +496,85 @@ struct MenuBarContentView: View {
         }
 
         if !memSnap.topConsumers.isEmpty {
+            let isPressureElevated = (memSnap.pressureLevel != .normal)
+            let isExpanded = uiState.shouldExpandTopProcesses(
+                isPressureElevated: isPressureElevated,
+                hasPendingAction: memoryMonitor.pendingConfirmation != nil
+            )
+
             Rectangle()
                 .fill(AppTheme.dividerLine)
                 .frame(height: 1)
 
-            VStack(spacing: 5) {
-                ForEach(memSnap.topConsumers) { appItem in
-                    let isQuitting = (memoryMonitor.quittingAppID == appItem.id)
-                    let isPendingThisApp: Bool = {
-                        if case .singleApp(let pendingApp) = memoryMonitor.pendingConfirmation {
-                            return pendingApp.id == appItem.id
-                        }
-                        return false
-                    }()
+            processFoldHeaderRow(
+                title: "内存占用 Top \(memSnap.topConsumers.count)",
+                summary: isExpanded ? nil : (memSnap.topConsumers.first.map { "\($0.name) \(ByteFormatter.string(from: $0.footprintBytes))" }),
+                isExpanded: isExpanded,
+                canCollapse: !isPressureElevated && memoryMonitor.pendingConfirmation == nil
+            ) {
+                uiState.isProcessListManuallyExpanded.toggle()
+            }
 
-                    HStack(spacing: 7) {
-                        Image(nsImage: appItem.icon)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 18, height: 18)
-
-                        Text(appItem.name)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                            .lineLimit(1)
-
-                        if appItem.processCount > 1 {
-                            Text("×\(appItem.processCount)")
-                                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                                .foregroundStyle(AppTheme.textTertiary)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        Text(ByteFormatter.string(from: appItem.footprintBytes))
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(AppTheme.textSecondary)
-
-                        Button {
-                            if isPendingThisApp {
-                                memoryMonitor.cancelPendingConfirmation()
-                            } else {
-                                memoryMonitor.requestSingleAppQuitConfirmation(appItem)
+            if isExpanded {
+                VStack(spacing: 5) {
+                    ForEach(memSnap.topConsumers) { appItem in
+                        let isQuitting = (memoryMonitor.quittingAppID == appItem.id)
+                        let isPendingThisApp: Bool = {
+                            if case .singleApp(let pendingApp) = memoryMonitor.pendingConfirmation {
+                                return pendingApp.id == appItem.id
                             }
-                        } label: {
-                            if isQuitting {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .frame(width: 34, height: 19)
-                            } else {
-                                Text(isPendingThisApp ? "待确认" : "退出")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2)
-                                    .foregroundStyle(isPendingThisApp ? AppTheme.ochre : AppTheme.brand)
-                                    .background((isPendingThisApp ? AppTheme.ochre : AppTheme.brand).opacity(0.12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            return false
+                        }()
+
+                        HStack(spacing: 7) {
+                            Image(nsImage: appItem.icon)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 18, height: 18)
+
+                            Text(appItem.name)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+
+                            if appItem.processCount > 1 {
+                                Text("×\(appItem.processCount)")
+                                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                                    .foregroundStyle(AppTheme.textTertiary)
                             }
+
+                            Spacer(minLength: 4)
+
+                            Text(ByteFormatter.string(from: appItem.footprintBytes))
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.textSecondary)
+
+                            Button {
+                                if isPendingThisApp {
+                                    memoryMonitor.cancelPendingConfirmation()
+                                } else {
+                                    memoryMonitor.requestSingleAppQuitConfirmation(appItem)
+                                }
+                            } label: {
+                                if isQuitting {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .frame(width: 34, height: 19)
+                                } else {
+                                    Text(isPendingThisApp ? "待确认" : "退出")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .padding(.horizontal, 6.5)
+                                        .padding(.vertical, 2)
+                                        .foregroundStyle(isPendingThisApp ? AppTheme.ochre : AppTheme.brand)
+                                        .background((isPendingThisApp ? AppTheme.ochre : AppTheme.brand).opacity(0.12))
+                                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(memoryMonitor.isBusy)
+                            .help("点击后先展开防丢数据二次确认，确认后才温和退出")
                         }
-                        .buttonStyle(.plain)
-                        .disabled(memoryMonitor.isBusy)
-                        .help("点击后先展开防丢数据二次确认，确认后才温和退出")
                     }
                 }
             }
@@ -682,58 +712,75 @@ struct MenuBarContentView: View {
             }
             .padding(.vertical, 2)
         } else {
-            VStack(spacing: 5) {
-                ForEach(cpuSnap.topConsumers) { appItem in
-                    let isQuitting = (cpuMonitor.quittingAppID == appItem.id)
-                    let isPending = (cpuMonitor.pendingQuitConsumer?.id == appItem.id)
-                    HStack(spacing: 7) {
-                        Image(nsImage: appItem.icon)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 18, height: 18)
+            let isLoadElevated = (cpuSnap.loadLevel != .normal)
+            let isExpanded = uiState.shouldExpandTopProcesses(
+                isPressureElevated: isLoadElevated,
+                hasPendingAction: cpuMonitor.pendingQuitConsumer != nil
+            )
 
-                        Text(appItem.name)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
-                            .lineLimit(1)
+            processFoldHeaderRow(
+                title: "活跃进程 Top \(cpuSnap.topConsumers.count)",
+                summary: isExpanded ? nil : (cpuSnap.topConsumers.first.map { "\($0.name) \($0.formattedPercent)" }),
+                isExpanded: isExpanded,
+                canCollapse: !isLoadElevated && cpuMonitor.pendingQuitConsumer == nil
+            ) {
+                uiState.isProcessListManuallyExpanded.toggle()
+            }
 
-                        if appItem.processCount > 1 {
-                            Text("×\(appItem.processCount)")
-                                .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                                .foregroundStyle(AppTheme.textTertiary)
-                        }
+            if isExpanded {
+                VStack(spacing: 5) {
+                    ForEach(cpuSnap.topConsumers) { appItem in
+                        let isQuitting = (cpuMonitor.quittingAppID == appItem.id)
+                        let isPending = (cpuMonitor.pendingQuitConsumer?.id == appItem.id)
+                        HStack(spacing: 7) {
+                            Image(nsImage: appItem.icon)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 18, height: 18)
 
-                        Spacer(minLength: 4)
+                            Text(appItem.name)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
 
-                        Text(appItem.formattedPercent)
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(appItem.cpuPercent >= 50 ? AppTheme.ochre : AppTheme.textSecondary)
-
-                        Button {
-                            if isPending {
-                                cpuMonitor.cancelPendingQuitConfirmation()
-                            } else {
-                                cpuMonitor.requestGentleQuitConfirmation(appItem)
+                            if appItem.processCount > 1 {
+                                Text("×\(appItem.processCount)")
+                                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                                    .foregroundStyle(AppTheme.textTertiary)
                             }
-                        } label: {
-                            if isQuitting {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .frame(width: 34, height: 19)
-                            } else {
-                                Text(isPending ? "待确认" : "退出")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .padding(.horizontal, 6.5)
-                                    .padding(.vertical, 2)
-                                    .foregroundStyle(isPending ? AppTheme.ochre : AppTheme.brand)
-                                    .background((isPending ? AppTheme.ochre : AppTheme.brand).opacity(0.12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+                            Spacer(minLength: 4)
+
+                            Text(appItem.formattedPercent)
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(appItem.cpuPercent >= 50 ? AppTheme.ochre : AppTheme.textSecondary)
+
+                            Button {
+                                if isPending {
+                                    cpuMonitor.cancelPendingQuitConfirmation()
+                                } else {
+                                    cpuMonitor.requestGentleQuitConfirmation(appItem)
+                                }
+                            } label: {
+                                if isQuitting {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .frame(width: 34, height: 19)
+                                } else {
+                                    Text(isPending ? "待确认" : "退出")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .padding(.horizontal, 6.5)
+                                        .padding(.vertical, 2)
+                                        .foregroundStyle(isPending ? AppTheme.ochre : AppTheme.brand)
+                                        .background((isPending ? AppTheme.ochre : AppTheme.brand).opacity(0.12))
+                                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                }
                             }
+                            .buttonStyle(.plain)
+                            .disabled(cpuMonitor.quittingAppID != nil)
+                            .help("点击后先展开防丢数据二次确认，确认后才温和退出")
                         }
-                        .buttonStyle(.plain)
-                        .disabled(cpuMonitor.quittingAppID != nil)
-                        .help("点击后先展开防丢数据二次确认，确认后才温和退出")
                     }
                 }
             }
@@ -1019,6 +1066,58 @@ struct MenuBarContentView: View {
         case .elevated: return AppTheme.ochre
         case .high:     return AppTheme.danger
         }
+    }
+
+    /// 压力感知进程明细折叠/展开标题行：正常负载时一行收起，高负载自动展开
+    private func processFoldHeaderRow(
+        title: String,
+        summary: String?,
+        isExpanded: Bool,
+        canCollapse: Bool,
+        onToggle: @escaping () -> Void
+    ) -> some View {
+        Button(action: onToggle) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(AppTheme.textSecondary)
+
+                if let summary, !summary.isEmpty {
+                    Text("· \(summary)")
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textTertiary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if canCollapse {
+                    HStack(spacing: 3) {
+                        Text(isExpanded ? "收起" : "展开")
+                            .font(.system(size: 10, weight: .semibold))
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                    }
+                    .foregroundStyle(AppTheme.brand)
+                } else {
+                    Text("高负载自动展开")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.ochre)
+                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .interactiveHover(
+                cornerRadius: 6,
+                hoverFill: AppTheme.subtleFill.opacity(0.65),
+                hoverBorder: .clear,
+                isEnabled: canCollapse
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canCollapse)
     }
 }
 

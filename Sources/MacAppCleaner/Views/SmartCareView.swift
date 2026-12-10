@@ -56,13 +56,20 @@ struct SmartCareView: View {
             }
 
             if viewModel.isScanningSmartCare {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     ProgressView()
                         .controlSize(.large)
-                    Text("正在多核并发扫描应用纯缓存、崩溃日志、开发包缓存与旧版插件...")
+                    Text("正在多核并发巡检 5 大纯安全缓存域...")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundStyle(AppTheme.textPrimary)
-                    Text("已自动隔离保护微信/钉钉聊天记录、浏览器登录态、个人文稿及正在运行的软件")
+                    HStack(spacing: 7) {
+                        StatusTagPill(text: "应用缓存", icon: "wand.and.stars", tone: .accent)
+                        StatusTagPill(text: "崩溃日志", icon: "doc.text", tone: .ocean)
+                        StatusTagPill(text: "开发缓存", icon: "wrench.and.screwdriver", tone: .emerald)
+                        StatusTagPill(text: "AI 冗余", icon: "cpu", tone: .violet)
+                        StatusTagPill(text: "孤儿残留", icon: "sparkles.rectangle.stack", tone: .amber)
+                    }
+                    Text("已自动隔离保护聊天记录、浏览器登录态、个人文稿及运行中软件")
                         .font(.system(size: 12))
                         .foregroundStyle(AppTheme.textSecondary)
                     Button("停止扫描") {
@@ -164,31 +171,21 @@ struct SmartCareView: View {
 
             if report != nil {
                 StickyActionFooter(
-                    safetyHint: "小白零风险承诺：不删文档、不退登录、不丢聊天记录，所有清理项进入废纸篓且支持「一键放回原处」",
+                    safetyHint: "仅移入废纸篓 · 随时可一键撤销",
                     selectedCount: selectedCount,
                     selectedBytes: selectedBytes,
-                    buttonTitle: viewModel.isExecutingCleanup ? "正在安全移入废纸篓..." : "一键安全清理",
-                    isProcessing: viewModel.isExecutingCleanup
+                    buttonTitle: viewModel.isExecutingCleanup ? "正在安全清理..." : "一键安全清理",
+                    isProcessing: viewModel.isExecutingCleanup,
+                    isDestructive: false,
+                    buttonIcon: "sparkles"
                 ) {
-                    viewModel.showSmartCareConfirm = true
+                    Task {
+                        await viewModel.executeSmartCareCleanup()
+                    }
                 }
             }
         }
         .background(AppTheme.canvasBackground)
-        .confirmationDialog(
-            "确认一键清理已选的 \(selectedCount) 项纯安全缓存？",
-            isPresented: $viewModel.showSmartCareConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("放心移入废纸篓（释放 \(ByteFormatter.string(from: selectedBytes))）", role: .destructive) {
-                Task {
-                    await viewModel.executeSmartCareCleanup()
-                }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("本次仅清理纯运行缓存、崩溃日志与历史旧插件副本，绝不触碰任何个人文件、聊天记录或账号密码。\n\n清理后所有文件均暂存于系统废纸篓，随时可在「清理审计日志」一键原位还原。")
-        }
         .task {
             if !viewModel.hasScannedSmartCareOnce && !viewModel.isScanningSmartCare {
                 await viewModel.runSmartCareScan()
@@ -242,6 +239,8 @@ struct SmartCareView: View {
                         Text(ByteFormatter.string(from: selectedBytes))
                             .font(.system(size: 28, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(.easeOut(duration: 0.18), value: selectedBytes)
                             .foregroundStyle(AppTheme.brand)
 
                         if selectedBytes != totalFound {
@@ -391,40 +390,47 @@ private struct SmartCareBucketRowCard: View {
                 CheckToggleBox(isChecked: bucket.isSelected, action: onToggle)
             }
 
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill((isEmpty ? AppTheme.sage : AppTheme.brand).opacity(0.11))
-                    .frame(width: 36, height: 36)
-                Image(systemName: bucket.kind.icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(isEmpty ? AppTheme.sage : AppTheme.brand)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(bucket.kind.rawValue)
-                        .font(.system(size: 13.5, weight: .bold))
-                        .foregroundStyle(AppTheme.textPrimary)
-
-                    if isEmpty {
-                        StatusTagPill(text: "非常干净", tone: .emerald)
-                    } else {
-                        StatusTagPill(text: "\(bucket.itemCount) 项可清理", tone: .accent)
+            Button(action: onToggle) {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill((isEmpty ? AppTheme.sage : AppTheme.brand).opacity(0.11))
+                            .frame(width: 36, height: 36)
+                        Image(systemName: bucket.kind.icon)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(isEmpty ? AppTheme.sage : AppTheme.brand)
                     }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text(bucket.kind.rawValue)
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundStyle(AppTheme.textPrimary)
+
+                            if isEmpty {
+                                StatusTagPill(text: "非常干净", tone: .emerald)
+                            } else {
+                                StatusTagPill(text: "\(bucket.itemCount) 项可清理", tone: .accent)
+                            }
+                        }
+
+                        Text(bucket.kind.noviceSafetyPromise)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 10)
+
+                    Text(isEmpty ? "0 字节" : ByteFormatter.string(from: bucket.totalBytes))
+                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(isEmpty ? AppTheme.textTertiary : AppTheme.textPrimary)
                 }
-
-                Text(bucket.kind.noviceSafetyPromise)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .lineLimit(1)
+                .contentShape(Rectangle())
             }
-
-            Spacer(minLength: 10)
-
-            Text(isEmpty ? "0 字节" : ByteFormatter.string(from: bucket.totalBytes))
-                .font(.system(size: 14.5, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(isEmpty ? AppTheme.textTertiary : AppTheme.textPrimary)
+            .buttonStyle(.plain)
+            .disabled(isEmpty)
 
             Button(action: onInspectDetail) {
                 HStack(spacing: 3) {
@@ -442,6 +448,12 @@ private struct SmartCareBucketRowCard: View {
             .buttonStyle(.plain)
         }
         .elevatedCard(padding: 13, cornerRadius: 12)
+        .interactiveHover(
+            cornerRadius: 12,
+            hoverFill: AppTheme.subtleFill.opacity(0.35),
+            hoverBorder: AppTheme.brand.opacity(0.24),
+            isEnabled: !isEmpty
+        )
         .opacity(isEmpty ? 0.78 : 1.0)
     }
 }

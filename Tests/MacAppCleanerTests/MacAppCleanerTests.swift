@@ -301,3 +301,81 @@ struct Phase4ExperienceAndResetSuite {
     }
 }
 
+@Suite("Phase 5 UI/UX 体验升级（P0 撤销闭环 + P1 菜单栏压力感知折叠）")
+struct Phase5UIUXUpgradeSuite {
+
+    @Test("StatusBanner 支持默认无撤销与显式绑定批次撤销 ID")
+    func statusBannerUndoRecordBinding() {
+        let plain = StatusBanner(isWarning: false, title: "提示", detail: "普通信息")
+        #expect(plain.undoRecordID == nil)
+
+        let batchID = UUID()
+        let undoable = StatusBanner(isWarning: false, title: "清理完成", detail: "已移入废纸篓", undoRecordID: batchID)
+        #expect(undoable.undoRecordID == batchID)
+    }
+
+    @Test("MenuBarUIState 压力感知折叠逻辑：正常态默认折叠，高负载/待确认/手动展开自动展开")
+    @MainActor
+    func menuBarPressureAwareFoldingLogic() {
+        let state = MenuBarUIState()
+        #expect(!state.shouldExpandTopProcesses(isPressureElevated: false, hasPendingAction: false))
+        #expect(state.shouldExpandTopProcesses(isPressureElevated: true, hasPendingAction: false))
+        #expect(state.shouldExpandTopProcesses(isPressureElevated: false, hasPendingAction: true))
+
+        state.isProcessListManuallyExpanded = true
+        #expect(state.shouldExpandTopProcesses(isPressureElevated: false, hasPendingAction: false))
+
+        state.isProcessListManuallyExpanded = false
+        #expect(!state.shouldExpandTopProcesses(isPressureElevated: false, hasPendingAction: false))
+    }
+
+    @Test("AppViewModel 键盘 ↑/↓ 相邻应用切换遵循当前排序边界钳制")
+    @MainActor
+    func keyboardAdjacentAppNavigationClamping() {
+        let vm = AppViewModel()
+        #expect(vm.selectAdjacentApp(offset: 1) == nil)
+
+        func makeApp(_ name: String, size: Int64) -> InstalledApp {
+            InstalledApp(
+                id: "/Applications/\(name).app",
+                name: name,
+                localizedName: name,
+                bundleIdentifier: "com.demo.\(name.lowercased())",
+                version: "1.0",
+                executableName: name,
+                bundleURL: URL(fileURLWithPath: "/Applications/\(name).app"),
+                bundleSizeBytes: size,
+                lastModified: Date(),
+                teamIdentifier: "TEAM123456",
+                signingAuthority: "Developer ID Application: Demo",
+                isAppleProtected: false,
+                isInTrash: false,
+                icon: NSImage()
+            )
+        }
+
+        vm.appSortOrder = .combinedSizeDesc
+        vm.installedApps = [
+            makeApp("Alpha", size: 300_000_000),
+            makeApp("Beta", size: 200_000_000),
+            makeApp("Gamma", size: 100_000_000)
+        ]
+
+        // 未选中时按 ↓ 选第一项
+        let first = vm.selectAdjacentApp(offset: 1)
+        #expect(first?.name == "Alpha")
+        #expect(vm.selectedAppID == "/Applications/Alpha.app")
+
+        // 在顶部继续按 ↑ 钳制在第一项
+        #expect(vm.selectAdjacentApp(offset: -1)?.name == "Alpha")
+
+        // 连续按 ↓ 切至第二、第三项，并在底部钳制
+        #expect(vm.selectAdjacentApp(offset: 1)?.name == "Beta")
+        #expect(vm.selectAdjacentApp(offset: 1)?.name == "Gamma")
+        #expect(vm.selectAdjacentApp(offset: 1)?.name == "Gamma")
+
+        // 按 ↑ 返回第二项
+        #expect(vm.selectAdjacentApp(offset: -1)?.name == "Beta")
+    }
+}
+

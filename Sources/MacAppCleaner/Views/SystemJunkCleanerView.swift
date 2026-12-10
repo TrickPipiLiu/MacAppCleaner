@@ -110,8 +110,17 @@ struct SystemJunkCleanerView: View {
                 VStack(spacing: 14) {
                     ProgressView()
                         .controlSize(.large)
-                    Text("正在扫描第三方运行缓存、沙盒纯缓存、崩溃日志与下载目录安装包...")
-                        .font(.system(size: 12.5))
+                    Text("正在扫描日常系统与应用垃圾...")
+                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    HStack(spacing: 7) {
+                        StatusTagPill(text: "运行缓存", icon: "bolt.fill", tone: .accent)
+                        StatusTagPill(text: "沙盒纯缓存", icon: "shippingbox.fill", tone: .emerald)
+                        StatusTagPill(text: "崩溃日志", icon: "doc.text.fill", tone: .ocean)
+                        StatusTagPill(text: "残留安装包", icon: "opticaldiscdrive.fill", tone: .amber)
+                    }
+                    Text("100% 隔离保护账号密码、浏览器书签与聊天记录")
+                        .font(.system(size: 12))
                         .foregroundStyle(AppTheme.textSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -220,12 +229,15 @@ struct SystemJunkCleanerView: View {
                 }
             }
 
+            let hasInstallerSelected = selectedItems.contains { $0.kind == .downloadedInstallers }
             StickyActionFooter(
-                safetyHint: "仅清理 Caches / Logs / 窗口快照与已勾选安装包，100% 移入废纸篓并留存还原台账",
+                safetyHint: "仅移入废纸篓 · 不碰登录态与聊天记录",
                 selectedCount: selectedItems.count,
                 selectedBytes: selectedTotalBytes,
                 buttonTitle: viewModel.isExecutingCleanup ? "正在安全移入废纸篓..." : "移入废纸篓释放空间",
-                isProcessing: viewModel.isExecutingCleanup
+                isProcessing: viewModel.isExecutingCleanup,
+                isDestructive: hasInstallerSelected,
+                buttonIcon: hasInstallerSelected ? "trash.fill" : "sparkles"
             ) {
                 viewModel.showSystemJunkConfirm = true
             }
@@ -314,46 +326,52 @@ private struct SystemJunkRowView: View {
         HStack(spacing: 12) {
             CheckToggleBox(isChecked: item.isSelected, action: onToggle)
 
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppTheme.subtleFill)
-                    .frame(width: 32, height: 32)
-                Image(systemName: item.kind.icon)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(AppTheme.textSecondary)
-            }
-
-            VStack(alignment: .leading, spacing: 3.5) {
-                HStack(spacing: 8) {
-                    Text(item.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .lineLimit(1)
-
-                    StatusTagPill(text: shortTierBadge, tone: tierTone)
-
-                    if item.requiresAdmin {
-                        StatusTagPill(text: "系统级", icon: "lock.fill", tone: .amber)
+            Button(action: onToggle) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(AppTheme.subtleFill)
+                            .frame(width: 32, height: 32)
+                        Image(systemName: item.kind.icon)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(AppTheme.textSecondary)
                     }
+
+                    VStack(alignment: .leading, spacing: 3.5) {
+                        HStack(spacing: 8) {
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+
+                            StatusTagPill(text: shortTierBadge, tone: tierTone)
+
+                            if item.requiresAdmin {
+                                StatusTagPill(text: "系统级", icon: "lock.fill", tone: .amber)
+                            }
+                        }
+
+                        Text(item.path)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(AppTheme.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Text(item.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(item.safetyTier == .manualConfirmInstaller ? AppTheme.ochre : AppTheme.textSecondary)
+                    }
+
+                    Spacer(minLength: 12)
+
+                    Text(ByteFormatter.string(from: item.sizeBytes))
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textPrimary)
                 }
-
-                Text(item.path)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(AppTheme.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                Text(item.subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(item.safetyTier == .manualConfirmInstaller ? AppTheme.ochre : AppTheme.textSecondary)
+                .contentShape(Rectangle())
             }
-
-            Spacer(minLength: 12)
-
-            Text(ByteFormatter.string(from: item.sizeBytes))
-                .font(.system(size: 13, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(AppTheme.textPrimary)
+            .buttonStyle(.plain)
 
             Button(action: onIgnore) {
                 Image(systemName: "eye.slash")
@@ -368,6 +386,11 @@ private struct SystemJunkRowView: View {
 
             FinderRevealButton(path: item.path, tooltip: "在访达中定位核实该文件")
         }
+        .interactiveHover(
+            cornerRadius: 8,
+            hoverFill: AppTheme.subtleFill.opacity(0.45),
+            hoverBorder: .clear
+        )
         .contextMenu {
             Button {
                 PermissionManager.revealInFinder(path: item.path)

@@ -27,6 +27,21 @@ final class QuickLookPreviewController: NSObject, QLPreviewPanelDataSource, QLPr
         panel.makeKeyAndOrderFront(nil)
     }
 
+    /// 原生 Finder 风格 Space 切换预览：若当前正在预览同一路径则关闭面板，否则打开/切换到新路径
+    func togglePreview(path: String) {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+
+        if QLPreviewPanel.sharedPreviewPanelExists(),
+           let panel = QLPreviewPanel.shared(),
+           panel.isVisible,
+           previewURLs.first == url {
+            panel.orderOut(nil)
+            return
+        }
+        preview(path: url.path)
+    }
+
     static func copyPathToPasteboard(_ path: String) {
         let pb = NSPasteboard.general
         pb.clearContents()
