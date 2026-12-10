@@ -246,6 +246,7 @@ enum SelfTestRunner {
         appendReviewHardeningRegressionCheck(into: &entries)
         appendSecondReviewHardeningCheck(into: &entries)
         appendPhase1SecurityHardeningCheck(into: &entries)
+        appendPhase2PerformanceAndUXCheck(into: &entries)
         appendCombinedSortCheck(into: &entries)
 
         let elapsedNs = DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds
@@ -2347,5 +2348,52 @@ enum SelfTestRunner {
                 )
             )
         }
+    }
+
+    private static func appendPhase2PerformanceAndUXCheck(into entries: inout [SafetyCheckEntry]) {
+        // P1-2：ProcessAttributionHelper 最外层 .app 路径提取（O(1)）、有效 PID 枚举与短时缓存失效校验
+        let chromeHelperPath = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/130.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)"
+        let regularAppPath = "/Applications/DemoApp.app/Contents/MacOS/DemoApp"
+        let exactAppPath = "/Applications/Exact.app"
+        let nonAppPath = "/usr/libexec/foo"
+
+        let outerExtractOK = ProcessAttributionHelper.extractOuterAppBundlePath(from: chromeHelperPath) == "/Applications/Google Chrome.app"
+            && ProcessAttributionHelper.extractOuterAppBundlePath(from: regularAppPath) == "/Applications/DemoApp.app"
+            && ProcessAttributionHelper.extractOuterAppBundlePath(from: exactAppPath) == "/Applications/Exact.app"
+            && ProcessAttributionHelper.extractOuterAppBundlePath(from: nonAppPath) == nil
+            && ProcessAttributionHelper.extractOuterAppBundlePath(from: "") == nil
+
+        let activePIDs = ProcessAttributionHelper.listAllActivePIDs()
+        let selfPID = getpid()
+        let pidListOK = !activePIDs.isEmpty
+            && activePIDs.allSatisfy { $0 > 0 }
+            && activePIDs.contains(selfPID)
+
+        ProcessAttributionHelper.invalidateCache()
+        let syntheticTarget = ProcessAttributionHelper.TargetApp(
+            id: "/Applications/NonExistentSyntheticDemo.app",
+            rootPID: selfPID,
+            bundlePath: "/Applications/NonExistentSyntheticDemo.app"
+        )
+        let attributed = ProcessAttributionHelper.attributedPIDsByTargetIndex(for: [syntheticTarget], cacheTTLSeconds: 1.5)
+        let cachedAttributed = ProcessAttributionHelper.attributedPIDsByTargetIndex(for: [syntheticTarget], cacheTTLSeconds: 1.5)
+        ProcessAttributionHelper.invalidateCache()
+        let attributionOK = attributed.count == 1
+            && attributed[0].contains(selfPID)
+            && cachedAttributed == attributed
+
+        let ok = outerExtractOK && pidListOK && attributionOK
+        entries.append(
+            SafetyCheckEntry(
+                domain: .dynamicFixtures,
+                title: "P1 性能调优回归：ProcessAttributionHelper 最外层 .app 提取、stride PID 枚举与归属缓存校验",
+                targetDescription: "嵌套 Helper .app 提取 + proc_listpids stride 有效 PID + 1.5s 归属缓存与 rootPID 兜底",
+                expectedOutcome: "O(P) 归属提取精准且零无效零值 PID",
+                actualDetail: ok
+                    ? "嵌套 Helper 最外层 .app 提取、proc_listpids 有效 PID 枚举（共 \(activePIDs.count) 个）与短时归属缓存全部通过"
+                    : "P1 性能回归失败（extract:\(outerExtractOK), pids:\(pidListOK), attr:\(attributionOK)）",
+                passed: ok
+            )
+        )
     }
 }

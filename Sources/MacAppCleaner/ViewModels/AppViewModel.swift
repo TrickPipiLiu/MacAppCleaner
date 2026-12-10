@@ -131,7 +131,7 @@ final class AppViewModel: ObservableObject {
 
     // 模块 1：已安装应用卸载 + 预缓存 O(1) 排序汇总结果 + 后台并发汇总「本体 + 关联残留」总体积
     @Published var installedApps: [InstalledApp] = [] {
-        didSet { rebuildDisplayedApps() }
+        didSet { rebuildDisplayedApps(preserveCurrentOrder: suppressAppAutoResort) }
     }
     @Published private(set) var displayedApps: [InstalledApp] = []
     @Published private(set) var displayedCombinedBytes: Int64 = 0
@@ -139,6 +139,7 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var displayedMaxAppBytes: Int64 = 1
     @Published private(set) var externalAppsCount: Int = 0
     @Published private(set) var appStoreAppsCount: Int = 0
+    @Published private(set) var hasPendingAppOrderRefresh: Bool = false
 
     @Published var isScanningApps: Bool = false
     @Published var isCalculatingCombinedSizes: Bool = false
@@ -178,6 +179,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    private var suppressAppAutoResort: Bool = false
     private var cachedLeftoversByAppID: [String: [LeftoverItem]] = [:]
     private var sharedLeftoverSnapshot: LeftoverEnvironmentSnapshot?
     private var appScanGeneration = UUID()
@@ -341,7 +343,13 @@ final class AppViewModel: ObservableObject {
         displayedApps
     }
 
-    private func rebuildDisplayedApps() {
+    /// 用户主动点击「按最新占用重排」横幅后，立即按当前排序规则重排应用列表
+    func applyPendingAppOrderRefresh() {
+        hasPendingAppOrderRefresh = false
+        rebuildDisplayedApps(preserveCurrentOrder: false)
+    }
+
+    private func rebuildDisplayedApps(preserveCurrentOrder: Bool = false) {
         let ignoreMgr = UserIgnoreListManager.shared
         var hiddenCount = 0
         var visibleInstalled: [InstalledApp] = []
@@ -384,12 +392,39 @@ final class AppViewModel: ObservableObject {
                 return searchMatched.filter { $0.installSource == .appStore }
             }
         }()
-        let sorted = InstalledApp.sortApps(sourceFiltered, by: appSortOrder)
+
+        let arranged: [InstalledApp]
+        if preserveCurrentOrder && !displayedApps.isEmpty {
+            var byID: [String: InstalledApp] = [:]
+            byID.reserveCapacity(sourceFiltered.count)
+            for app in sourceFiltered {
+                byID[app.id] = app
+            }
+            var kept: [InstalledApp] = []
+            kept.reserveCapacity(sourceFiltered.count)
+            var seenIDs = Set<String>()
+            for existing in displayedApps {
+                if let updated = byID[existing.id] {
+                    kept.append(updated)
+                    seenIDs.insert(existing.id)
+                }
+            }
+            let newcomers = sourceFiltered.filter { !seenIDs.contains($0.id) }
+            if !newcomers.isEmpty {
+                kept.append(contentsOf: InstalledApp.sortApps(newcomers, by: appSortOrder))
+            }
+            arranged = kept
+        } else {
+            arranged = InstalledApp.sortApps(sourceFiltered, by: appSortOrder)
+            if hasPendingAppOrderRefresh {
+                hasPendingAppOrderRefresh = false
+            }
+        }
 
         var totalCombined: Int64 = 0
         var totalLeftover: Int64 = 0
         var maxCombined: Int64 = 1
-        for app in sorted {
+        for app in arranged {
             let comb = app.combinedTotalBytes
             totalCombined += comb
             totalLeftover += (app.leftoverSizeBytes ?? 0)
@@ -398,7 +433,7 @@ final class AppViewModel: ObservableObject {
             }
         }
 
-        displayedApps = sorted
+        displayedApps = arranged
         displayedCombinedBytes = totalCombined
         displayedLeftoverBytes = totalLeftover
         displayedMaxAppBytes = maxCombined
@@ -415,6 +450,7 @@ final class AppViewModel: ObservableObject {
         appScanGeneration = generation
         cachedLeftoversByAppID.removeAll()
         sharedLeftoverSnapshot = nil
+        hasPendingAppOrderRefresh = false
         isScanningApps = true
 
         let (scanned, envSnapshot) = await Task.detached(priority: .userInitiated) { () -> ([InstalledApp], LeftoverEnvironmentSnapshot) in
@@ -520,12 +556,20 @@ final class AppViewModel: ObservableObject {
                     currentAppLeftovers = entry.items
                 }
             }
+            // 后台残留算力回写期间冻结行顺序，避免列表在用户鼠标下方跳动；仅原地更新体积与汇总数字
+            suppressAppAutoResort = true
             installedApps = updatedApps
+            suppressAppAutoResort = false
             combinedSizeCalculatedCount += batchResults.count
             startIndex = endIndex
         }
 
         isCalculatingCombinedSizes = false
+        if appSortOrder == .combinedSizeDesc || appSortOrder == .leftoverSizeDesc {
+            let currentIDs = displayedApps.map(\.id)
+            let latestSortedIDs = InstalledApp.sortApps(displayedApps, by: appSortOrder).map(\.id)
+            hasPendingAppOrderRefresh = (currentIDs != latestSortedIDs)
+        }
     }
 
     func selectApp(_ app: InstalledApp) {
@@ -572,7 +616,9 @@ final class AppViewModel: ObservableObject {
                 .filter { $0.confidence == .exact || $0.confidence == .high }
                 .reduce(Int64(0)) { $0 + $1.sizeBytes }
             updated[idx].leftoverItemCount = assoc.count
+            suppressAppAutoResort = true
             installedApps = updated
+            suppressAppAutoResort = false
         }
 
         if selectedAppID == targetID {
@@ -653,7 +699,41 @@ final class AppViewModel: ObservableObject {
         isExecutingCleanup = false
         historyRecords = CleanerService.loadHistory()
         presentCleanupOutcome(outcome, titlePrefix: "「\(appName)」清理完成")
-        await loadInstalledApps()
+
+        // 增量更新内存态，避免全盘重扫导致列表闪动与丢失浏览位置
+        let trashedPaths = Set((outcome.record?.entries ?? []).map(\.originalPath))
+        let appBundleStdPath = app.bundleURL.standardizedFileURL.path
+        let removedAppBundle = trashedPaths.contains(appBundleStdPath) || !FileManager.default.fileExists(atPath: appBundleStdPath)
+
+        if removedAppBundle {
+            cachedLeftoversByAppID.removeValue(forKey: app.id)
+            let previousIndex = displayedApps.firstIndex(where: { $0.id == app.id }) ?? 0
+            suppressAppAutoResort = true
+            installedApps.removeAll { $0.id == app.id }
+            suppressAppAutoResort = false
+            if !displayedApps.isEmpty {
+                let nextIdx = min(previousIndex, displayedApps.count - 1)
+                selectApp(displayedApps[nextIdx])
+            } else {
+                selectedAppID = nil
+                currentAppLeftovers = []
+            }
+        } else if !trashedPaths.isEmpty {
+            let remaining = currentAppLeftovers.filter { !trashedPaths.contains($0.path) }
+            currentAppLeftovers = remaining
+            cachedLeftoversByAppID[app.id] = remaining
+            if let idx = installedApps.firstIndex(where: { $0.id == app.id }) {
+                let assoc = remaining.filter { $0.category != .appBundle }
+                var updated = installedApps
+                updated[idx].leftoverSizeBytes = assoc
+                    .filter { $0.confidence == .exact || $0.confidence == .high }
+                    .reduce(Int64(0)) { $0 + $1.sizeBytes }
+                updated[idx].leftoverItemCount = assoc.count
+                suppressAppAutoResort = true
+                installedApps = updated
+                suppressAppAutoResort = false
+            }
+        }
     }
 
     // MARK: - 模块 3：孤儿残留扫描与清理
@@ -718,7 +798,18 @@ final class AppViewModel: ObservableObject {
         isExecutingCleanup = false
         historyRecords = CleanerService.loadHistory()
         presentCleanupOutcome(outcome, titlePrefix: "孤儿残留清理完成")
-        await runOrphanScan()
+
+        // 增量剔除已成功移入废纸篓的孤儿条目，避免全盘重扫闪动
+        let trashedPaths = Set((outcome.record?.entries ?? []).map(\.originalPath))
+        if !trashedPaths.isEmpty {
+            orphanGroups = orphanGroups.compactMap { group -> OrphanGroup? in
+                let remaining = group.items.filter { !trashedPaths.contains($0.path) }
+                guard !remaining.isEmpty else { return nil }
+                var copy = group
+                copy.items = remaining
+                return copy
+            }
+        }
     }
 
     // MARK: - 模块 4：后台守护进程与安装收据管理
@@ -976,7 +1067,12 @@ final class AppViewModel: ObservableObject {
         isExecutingCleanup = false
         historyRecords = CleanerService.loadHistory()
         presentCleanupOutcome(outcome, titlePrefix: "日常缓存与垃圾已安全移入废纸篓")
-        await runSystemJunkScan()
+
+        // 增量剔除已移入废纸篓的日常垃圾项，免全盘重扫闪烁
+        let trashedPaths = Set((outcome.record?.entries ?? []).map(\.originalPath))
+        if !trashedPaths.isEmpty {
+            systemJunkItems.removeAll { trashedPaths.contains($0.path) }
+        }
     }
 
     // MARK: - 模块 1.8：大文件雷达与 SHA-256 精确重复文件管理
@@ -1836,14 +1932,14 @@ final class AppViewModel: ObservableObject {
             statusBanner = StatusBanner(
                 isWarning: false,
                 title: titlePrefix,
-                detail: "已将 \(outcome.succeededCount) 项安全移入废纸篓，释放 \(ByteFormatter.string(from: outcome.freedBytes)) 空间（可在「清理审计日志」一键放回原处）。"
+                detail: "已将 \(outcome.succeededCount) 项安全移入废纸篓（预计可腾出 \(ByteFormatter.string(from: outcome.freedBytes))）。确认软件运行正常后清空废纸篓即可真正腾出磁盘空间，也可随时在「清理审计日志」一键放回原处。"
             )
         } else {
             let firstErr = outcome.failedItems.first?.reason ?? "部分项目未授权"
             statusBanner = StatusBanner(
                 isWarning: true,
                 title: "\(titlePrefix)（成功 \(outcome.succeededCount) 项，跳过 \(outcome.failedItems.count) 项）",
-                detail: "释放 \(ByteFormatter.string(from: outcome.freedBytes))；原因提示：\(firstErr)"
+                detail: "已移入废纸篓 \(ByteFormatter.string(from: outcome.freedBytes))（清空废纸篓后真正腾出空间）；跳过原因：\(firstErr)"
             )
         }
     }

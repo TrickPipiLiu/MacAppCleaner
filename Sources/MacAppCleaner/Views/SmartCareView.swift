@@ -227,8 +227,8 @@ struct SmartCareView: View {
 
                 if isClean {
                     if let lastFreed = viewModel.lastSmartCareFreedBytes, lastFreed > 0 {
-                        Text("刚刚已成功移入废纸篓 \(ByteFormatter.string(from: lastFreed))")
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                        Text("刚刚已安全移入废纸篓 \(ByteFormatter.string(from: lastFreed))")
+                            .font(.system(size: 21, weight: .bold, design: .rounded))
                             .foregroundStyle(AppTheme.sage)
                     } else {
                         Text("0 字节冗余纯缓存")
@@ -250,12 +250,32 @@ struct SmartCareView: View {
                     }
                 }
 
-                Text(isClean
-                     ? "无需执行日常缓存清理；如需腾出更大空间，可点击下方「磁盘空间透视雷达」或「应用连根卸载」。"
-                     : "已自动跳过正在运行的软件与所有账号配置目录，点击右下角「一键安全清理」即可完成日常维护。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .lineLimit(2)
+                if isClean, let lastFreed = viewModel.lastSmartCareFreedBytes, lastFreed > 0 {
+                    Text("确认常用软件运行正常后，清空系统废纸篓即可真正腾出磁盘空间；若需反悔可随时在「清理审计日志」一键放回原处。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(2)
+
+                    HStack(spacing: 8) {
+                        Button("打开废纸篓") {
+                            PermissionManager.openTrashInFinder()
+                        }
+                        .buttonStyle(SubtleSecondaryButtonStyle())
+
+                        Button("查看审计日志") {
+                            viewModel.selectedSection = .history
+                        }
+                        .buttonStyle(SubtleSecondaryButtonStyle())
+                    }
+                    .padding(.top, 2)
+                } else {
+                    Text(isClean
+                         ? "无需执行日常缓存清理；如需腾出更大空间，可点击下方「磁盘空间透视雷达」或「应用连根卸载」。"
+                         : "已自动跳过正在运行的软件与所有账号配置目录，点击右下角「一键安全清理」即可完成日常维护。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(2)
+                }
             }
 
             Spacer(minLength: 0)
@@ -407,14 +427,14 @@ private struct SmartCareDeepToolCard: View {
     let subtitle: String
     let tint: Color
     let action: () -> Void
-    @StateObject private var hover = HoverStateBox()
+    @StateObject private var hoverState = HoverStateBox()
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 11) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                        .fill(tint.opacity(hover.isHovered ? 0.20 : 0.12))
+                        .fill(tint.opacity(hoverState.isHovered ? 0.20 : 0.12))
                         .frame(width: 34, height: 34)
                     Image(systemName: icon)
                         .font(.system(size: 14, weight: .semibold))
@@ -424,7 +444,7 @@ private struct SmartCareDeepToolCard: View {
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(title)
                         .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(hover.isHovered ? tint : AppTheme.textPrimary)
+                        .foregroundStyle(hoverState.isHovered ? tint : AppTheme.textPrimary)
                         .lineLimit(1)
                     Text(subtitle)
                         .font(.system(size: 11))
@@ -438,17 +458,17 @@ private struct SmartCareDeepToolCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .elevatedCard(padding: 12, cornerRadius: 12)
             .overlay {
-                if hover.isHovered {
+                if hoverState.isHovered {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(tint.opacity(0.38), lineWidth: 1.2)
                 }
             }
-            .animation(.easeOut(duration: 0.12), value: hover.isHovered)
+            .animation(.easeOut(duration: 0.12), value: hoverState.isHovered)
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { inside in
-            if hover.isHovered != inside { hover.isHovered = inside }
+            hoverState.isHovered = inside
         }
     }
 }

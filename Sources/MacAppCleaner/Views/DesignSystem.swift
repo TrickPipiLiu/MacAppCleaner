@@ -167,7 +167,13 @@ enum SemanticTone {
 // MARK: - 全局轻量悬停状态盒与微交互修饰器（全程零 @State 宏，兼容 CommandLineTools 构建）
 
 final class HoverStateBox: ObservableObject {
-    @Published var isHovered: Bool = false
+    var isHovered: Bool = false {
+        willSet {
+            if newValue != isHovered {
+                objectWillChange.send()
+            }
+        }
+    }
 }
 
 struct InteractiveHoverModifier: ViewModifier {
@@ -175,10 +181,10 @@ struct InteractiveHoverModifier: ViewModifier {
     let hoverFill: Color
     let hoverBorder: Color
     let isEnabled: Bool
-    @StateObject private var hover = HoverStateBox()
+    @StateObject private var hoverState = HoverStateBox()
 
     func body(content: Content) -> some View {
-        let active = isEnabled && hover.isHovered
+        let active = isEnabled && hoverState.isHovered
         content
             .background {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -192,9 +198,7 @@ struct InteractiveHoverModifier: ViewModifier {
             }
             .animation(.easeOut(duration: 0.10), value: active)
             .onHover { inside in
-                if hover.isHovered != inside {
-                    hover.isHovered = inside
-                }
+                hoverState.isHovered = inside
             }
     }
 }
@@ -285,7 +289,7 @@ private struct BrandPrimaryButtonBody<Label: View>: View {
     let isPressed: Bool
     let isDestructive: Bool
     let isEnabled: Bool
-    @StateObject private var hover = HoverStateBox()
+    @StateObject private var hoverState = HoverStateBox()
 
     var body: some View {
         let baseStart = isDestructive ? AppTheme.danger : AppTheme.brand
@@ -307,10 +311,10 @@ private struct BrandPrimaryButtonBody<Label: View>: View {
                                 endPoint: .bottom
                             )
                         )
-                        .brightness(isPressed ? -0.06 : (hover.isHovered ? 0.05 : 0.0))
+                        .brightness(isPressed ? -0.06 : (hoverState.isHovered ? 0.05 : 0.0))
                         .shadow(
-                            color: baseStart.opacity(hover.isHovered ? 0.34 : 0.22),
-                            radius: hover.isHovered ? 6 : 4,
+                            color: baseStart.opacity(hoverState.isHovered ? 0.34 : 0.22),
+                            radius: hoverState.isHovered ? 6 : 4,
                             y: 2
                         )
                 } else {
@@ -319,12 +323,10 @@ private struct BrandPrimaryButtonBody<Label: View>: View {
                 }
             }
             .scaleEffect(isPressed && isEnabled ? 0.985 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: hover.isHovered)
+            .animation(.easeOut(duration: 0.12), value: hoverState.isHovered)
             .animation(.easeOut(duration: 0.08), value: isPressed)
             .onHover { inside in
-                if hover.isHovered != inside {
-                    hover.isHovered = inside
-                }
+                hoverState.isHovered = inside
             }
             .layoutPriority(1)
     }
@@ -346,7 +348,7 @@ private struct SubtleSecondaryButtonBody<Label: View>: View {
     let label: Label
     let isPressed: Bool
     let isEnabled: Bool
-    @StateObject private var hover = HoverStateBox()
+    @StateObject private var hoverState = HoverStateBox()
 
     var body: some View {
         label
@@ -361,21 +363,19 @@ private struct SubtleSecondaryButtonBody<Label: View>: View {
                     .fill(
                         isPressed
                             ? AppTheme.subtleFill
-                            : (hover.isHovered && isEnabled ? AppTheme.subtleFill.opacity(0.65) : AppTheme.cardSurface)
+                            : (hoverState.isHovered && isEnabled ? AppTheme.subtleFill.opacity(0.65) : AppTheme.cardSurface)
                     )
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(
-                        hover.isHovered && isEnabled ? AppTheme.brand.opacity(0.32) : AppTheme.borderSubtle,
+                        hoverState.isHovered && isEnabled ? AppTheme.brand.opacity(0.32) : AppTheme.borderSubtle,
                         lineWidth: 1
                     )
             }
-            .animation(.easeOut(duration: 0.12), value: hover.isHovered)
+            .animation(.easeOut(duration: 0.12), value: hoverState.isHovered)
             .onHover { inside in
-                if hover.isHovered != inside {
-                    hover.isHovered = inside
-                }
+                hoverState.isHovered = inside
             }
             .layoutPriority(1)
     }
@@ -516,7 +516,7 @@ struct ModernSearchField: View {
 struct FinderRevealButton: View {
     let path: String
     var tooltip: String = "在访达中定位"
-    @StateObject private var hover = HoverStateBox()
+    @StateObject private var hoverState = HoverStateBox()
 
     var body: some View {
         Button {
@@ -524,15 +524,15 @@ struct FinderRevealButton: View {
         } label: {
             Image(systemName: "arrow.up.forward.square")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(hover.isHovered ? AppTheme.brand : AppTheme.textSecondary)
+                .foregroundStyle(hoverState.isHovered ? AppTheme.brand : AppTheme.textSecondary)
                 .frame(width: 28, height: 28)
-                .background(hover.isHovered ? AppTheme.brand.opacity(0.12) : AppTheme.subtleFill.opacity(0.75))
+                .background(hoverState.isHovered ? AppTheme.brand.opacity(0.12) : AppTheme.subtleFill.opacity(0.75))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .animation(.easeOut(duration: 0.12), value: hover.isHovered)
+                .animation(.easeOut(duration: 0.12), value: hoverState.isHovered)
         }
         .buttonStyle(.plain)
         .onHover { inside in
-            if hover.isHovered != inside { hover.isHovered = inside }
+            hoverState.isHovered = inside
         }
         .help(tooltip)
         .accessibilityLabel(tooltip)

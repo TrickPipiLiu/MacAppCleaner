@@ -325,6 +325,7 @@ final class CPUUsageMonitor: ObservableObject {
                 self.lastFeedbackIsWarning = true
                 self.lastQuitFeedback = "已向「\(consumer.name)」发送温和退出请求，若有未保存文档请在应用窗口确认保存"
             }
+            ProcessAttributionHelper.invalidateCache()
             self.refreshAsync(includeTopProcesses: true)
         }
     }
@@ -538,61 +539,25 @@ final class CPUUsageMonitor: ObservableObject {
             return ProcessCPUSample(cpuTimeNSByAppIndex: cpuTimeByIdx, procCountByAppIndex: procCountByIdx)
         }
 
-        let estimatedCount = max(512, Int(proc_listallpids(nil, 0)) + 64)
-        var pids = [pid_t](repeating: 0, count: estimatedCount)
-        let written = pids.withUnsafeMutableBytes { rawBuf -> Int32 in
-            guard let base = rawBuf.baseAddress else { return 0 }
-            return proc_listallpids(base, Int32(rawBuf.count))
+        let targets = candidates.map {
+            ProcessAttributionHelper.TargetApp(id: $0.id, rootPID: $0.rootPID, bundlePath: $0.id)
         }
-        guard written > 0 else {
-            return ProcessCPUSample(cpuTimeNSByAppIndex: cpuTimeByIdx, procCountByAppIndex: procCountByIdx)
-        }
-
-        let slotLimit = min(pids.count, Int(written))
-        var pidToIdx: [pid_t: Int] = [:]
-        for (idx, cand) in candidates.enumerated() {
-            pidToIdx[cand.rootPID] = idx
-        }
-
-        let pathBufferLen = UInt32(4 * MAXPATHLEN)
-        var pathBuf = [CChar](repeating: 0, count: Int(pathBufferLen))
+        let pidsByAppIndex = ProcessAttributionHelper.attributedPIDsByTargetIndex(for: targets)
         let scale = machTimebaseScale
 
-        for i in 0..<slotLimit {
-            let pid = pids[i]
-            guard pid > 0 else { continue }
-
-            var matchedIdx: Int? = pidToIdx[pid]
-            if matchedIdx == nil {
-                let pathLen = proc_pidpath(pid, &pathBuf, pathBufferLen)
-                if pathLen > 0 {
-                    let execPath = String(cString: pathBuf)
-                    // 快速剪枝 macOS 系统守护进程（跳过约 75%~80% 的非第三方前台应用子进程，降低 CPU 采样开销）
-                    if execPath.hasPrefix("/System/")
-                        || execPath.hasPrefix("/usr/")
-                        || execPath.hasPrefix("/sbin/")
-                        || execPath.hasPrefix("/bin/")
-                        || execPath.hasPrefix("/Library/Apple/") {
-                        continue
-                    }
-                    for (cIdx, cand) in candidates.enumerated() where execPath.hasPrefix(cand.bundlePathPrefix) {
-                        matchedIdx = cIdx
-                        break
-                    }
+        for (appIdx, appPIDs) in pidsByAppIndex.enumerated() {
+            for pid in appPIDs {
+                var rusage = rusage_info_v4()
+                let kr = withUnsafeMutablePointer(to: &rusage) { ptr -> Int32 in
+                    let rawPtr = UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: rusage_info_t?.self)
+                    return proc_pid_rusage(pid, RUSAGE_INFO_V4, rawPtr)
                 }
-            }
-
-            guard let appIdx = matchedIdx else { continue }
-            var rusage = rusage_info_v4()
-            let kr = withUnsafeMutablePointer(to: &rusage) { ptr -> Int32 in
-                let rawPtr = UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: rusage_info_t?.self)
-                return proc_pid_rusage(pid, RUSAGE_INFO_V4, rawPtr)
-            }
-            if kr == 0 {
-                let totalMachUnits = rusage.ri_user_time &+ rusage.ri_system_time
-                let totalNS = (totalMachUnits / scale.denom) &* scale.numer
-                cpuTimeByIdx[appIdx] &+= totalNS
-                procCountByIdx[appIdx] += 1
+                if kr == 0 {
+                    let totalMachUnits = rusage.ri_user_time &+ rusage.ri_system_time
+                    let totalNS = (totalMachUnits / scale.denom) &* scale.numer
+                    cpuTimeByIdx[appIdx] &+= totalNS
+                    procCountByIdx[appIdx] += 1
+                }
             }
         }
 

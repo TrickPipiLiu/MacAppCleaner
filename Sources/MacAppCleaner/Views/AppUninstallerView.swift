@@ -95,6 +95,38 @@ struct AppUninstallerView: View {
                         appStoreCount: viewModel.appStoreAppsCount
                     )
 
+                    if viewModel.hasPendingAppOrderRefresh {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                viewModel.applyPendingAppOrderRefresh()
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.up.arrow.down.circle.fill")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text("已算完关联残留 · 点击按最新占用重排")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9.5, weight: .bold))
+                            }
+                            .foregroundStyle(AppTheme.brand)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.brand.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(AppTheme.brand.opacity(0.24), lineWidth: 1)
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                    }
+
                     if viewModel.isScanningApps {
                         VStack(spacing: 14) {
                             ProgressView()

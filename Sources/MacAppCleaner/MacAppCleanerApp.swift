@@ -115,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private weak var cachedMainWindow: NSWindow?
 
     private var localMouseMonitor: Any?
+    private var configuredChromeWindowIDs: Set<ObjectIdentifier> = []
     private var savedPreZoomFrames: [ObjectIdentifier: NSRect] = [:]
     private weak var dragCandidateWindow: NSWindow?
     private var dragStartScreenPoint: NSPoint = .zero
@@ -138,15 +139,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSWindow.willCloseNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWindowDidBecomeKey(_:)),
+            name: NSWindow.didBecomeKeyNotification,
+            object: nil
+        )
 
         installTitleBarMouseMonitorIfNeeded()
 
         // 统一配置无冗余系统标题文字的沉浸式窗口（保留左上角红黄绿控制按钮，杜绝标题文字溢出到左侧菜单栏）
         DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             for win in NSApplication.shared.windows where Self.isMainConsoleWindow(win) {
-                Self.configureCleanWindowChrome(win)
+                self.configureCleanWindowChromeIfNeeded(win)
                 if LoginItemManager.shared.startSilentlyInMenuBar {
-                    self?.cachedMainWindow = win
+                    self.cachedMainWindow = win
                     win.orderOut(nil)
                 }
             }
@@ -154,6 +162,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let monitor = localMouseMonitor {
+            NSEvent.removeMonitor(monitor)
+            localMouseMonitor = nil
+        }
+        NotificationCenter.default.removeObserver(self)
+        configuredChromeWindowIDs.removeAll()
+        savedPreZoomFrames.removeAll()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -220,8 +238,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 dragCandidateWindow = nil
                 return event
             }
-
-            Self.configureCleanWindowChrome(win)
 
             let loc = event.locationInWindow
             let trafficRects: [NSRect] = [
@@ -319,10 +335,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.setFrame(decision.targetFrame, display: true, animate: true)
     }
 
+    @objc private func handleWindowDidBecomeKey(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow,
+              Self.isMainConsoleWindow(win) else { return }
+        configureCleanWindowChromeIfNeeded(win)
+    }
+
     @objc private func handleWindowWillClose(_ notification: Notification) {
         guard let closingWin = notification.object as? NSWindow,
               Self.isMainConsoleWindow(closingWin) else { return }
         cachedMainWindow = closingWin
+        let winID = ObjectIdentifier(closingWin)
+        configuredChromeWindowIDs.remove(winID)
+        savedPreZoomFrames.removeValue(forKey: winID)
 
         guard LoginItemManager.shared.hideDockWhenWindowClosed else { return }
 
@@ -339,12 +364,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showMainConsoleWindow() {
         NSApplication.shared.setActivationPolicy(.regular)
         if let win = NSApplication.shared.windows.first(where: { Self.isMainConsoleWindow($0) }) ?? cachedMainWindow {
-            Self.configureCleanWindowChrome(win)
+            configureCleanWindowChromeIfNeeded(win)
             win.makeKeyAndOrderFront(nil)
         } else {
             NotificationCenter.default.post(name: .requestOpenMainWindow, object: nil)
         }
         NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    private func configureCleanWindowChromeIfNeeded(_ window: NSWindow) {
+        let winID = ObjectIdentifier(window)
+        guard !configuredChromeWindowIDs.contains(winID) else { return }
+        configuredChromeWindowIDs.insert(winID)
+        Self.configureCleanWindowChrome(window)
     }
 
     static func configureCleanWindowChrome(_ window: NSWindow) {

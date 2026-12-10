@@ -132,13 +132,6 @@ struct MainWindowView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // 权限与结果提示条放置在底部状态通知位或柔和内嵌，绝不破坏顶部 84pt 黄金对齐线！
-                if let banner = viewModel.statusBanner {
-                    CleanupStatusToast(banner: banner) {
-                        viewModel.statusBanner = nil
-                    }
-                }
-
                 if !viewModel.hasFullDiskAccess {
                     FullDiskAccessBanner(onOpenSettings: {
                         PermissionManager.openFullDiskAccessSettings()
@@ -151,6 +144,25 @@ struct MainWindowView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AppTheme.canvasBackground)
+            .overlay(alignment: .bottomTrailing) {
+                // 悬浮卡片 Toast：绝不挤占主内容区高度或推动底部 StickyActionFooter 发生垂直位移
+                if let banner = viewModel.statusBanner {
+                    CleanupStatusToast(
+                        banner: banner,
+                        onOpenHistory: {
+                            viewModel.selectedSection = .history
+                            viewModel.statusBanner = nil
+                        },
+                        onDismiss: {
+                            viewModel.statusBanner = nil
+                        }
+                    )
+                    .padding(.trailing, 20)
+                    .padding(.bottom, viewModel.hasFullDiskAccess ? 74 : 122)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: viewModel.statusBanner?.id)
         }
         .overlay {
             if viewModel.isDropTargetHighlighted {
@@ -299,6 +311,7 @@ private final class SidebarHoverCoordinator: ObservableObject {
     }
 
     @Published var current: Target? = nil
+    @Published var collapsedActiveHub: SidebarNavHub? = nil
 
     func setHovered(_ target: Target, isInside: Bool) {
         if isInside {
@@ -347,6 +360,11 @@ private struct SidebarNavigationColumn: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 12)
         }
+        .onChange(of: selectedSection) { _, newSection in
+            if let collapsed = hoverCoordinator.collapsedActiveHub, !collapsed.contains(newSection) {
+                hoverCoordinator.collapsedActiveHub = nil
+            }
+        }
         .onHover { inside in
             if !inside {
                 hoverCoordinator.clearAll()
@@ -373,20 +391,20 @@ private struct SidebarHubGroupBlock: View {
             ForEach(hubs) { hub in
                 let isHubActive = hub.contains(selectedSection)
                 let hasSubPages = hub.children.count > 1
-                let isExpanded = isHubActive && hasSubPages
+                let isExpanded = isHubActive && hasSubPages && (hoverCoordinator.collapsedActiveHub != hub)
                 let isHubHovered = (hoverCoordinator.current == .hub(hub))
-                let showLeafSelected = isHubActive && !hasSubPages
+                let showLeafSelected = isHubActive && (!hasSubPages || !isExpanded)
                 let showHubHover = isHubHovered && !showLeafSelected && !isExpanded
 
                 VStack(alignment: .leading, spacing: 0) {
-                    // 顶部主分组行（外层零死区 spacing: 0，视觉留白放在点击区域内部，连续滑过无缝衔接）
+                    // 顶部主分组行（外层零死区 spacing: 0，点击已激活多子项父级仅折叠/展开，绝不意外跳页）
                     Button {
                         if !isHubActive {
+                            hoverCoordinator.collapsedActiveHub = nil
                             onSelect(hub.primarySection)
                         } else if hasSubPages {
-                            if let curIdx = hub.children.firstIndex(of: selectedSection) {
-                                let nextIdx = (curIdx + 1) % hub.children.count
-                                onSelect(hub.children[nextIdx])
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                hoverCoordinator.collapsedActiveHub = (hoverCoordinator.collapsedActiveHub == hub) ? nil : hub
                             }
                         }
                     } label: {
@@ -627,28 +645,46 @@ private final class ToastAutoDismissController: ObservableObject {
 
 private struct CleanupStatusToast: View {
     let banner: StatusBanner
+    let onOpenHistory: () -> Void
     let onDismiss: () -> Void
     @StateObject private var autoDismiss = ToastAutoDismissController()
 
     var body: some View {
         let toneColor = banner.isWarning ? AppTheme.ochre : AppTheme.sage
-        HStack(spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: banner.isWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .font(.system(size: 15))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(toneColor)
+                .padding(.top, 2)
 
-            Text("\(banner.title)：\(banner.detail)")
-                .font(.system(size: 12))
-                .foregroundStyle(AppTheme.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(banner.title)
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
 
-            Spacer()
+                Text(banner.detail)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            Button("打开废纸篓") {
-                PermissionManager.openTrashInFinder()
+                HStack(spacing: 8) {
+                    Button("打开废纸篓") {
+                        PermissionManager.openTrashInFinder()
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+
+                    Button("审计日志") {
+                        autoDismiss.invalidate()
+                        onOpenHistory()
+                    }
+                    .buttonStyle(SubtleSecondaryButtonStyle())
+                }
+                .padding(.top, 3)
             }
-            .buttonStyle(SubtleSecondaryButtonStyle())
+
+            Spacer(minLength: 4)
 
             Button {
                 autoDismiss.invalidate()
@@ -664,13 +700,15 @@ private struct CleanupStatusToast: View {
             .help("关闭通知（鼠标悬停可暂停自动消失）")
             .accessibilityLabel("关闭通知")
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 9)
-        .background(toneColor.opacity(0.09))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(toneColor.opacity(0.20))
-                .frame(height: 1)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 460)
+        .background(AppTheme.cardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(toneColor.opacity(0.35), lineWidth: 1.2)
         }
         .onHover { inside in
             autoDismiss.isHovering = inside

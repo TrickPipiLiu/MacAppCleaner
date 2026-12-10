@@ -418,6 +418,7 @@ final class MemoryPressureMonitor: ObservableObject {
                     }
                 }
             }
+            ProcessAttributionHelper.invalidateCache()
             self.refreshAsync(includeTopProcesses: true)
         }
     }
@@ -737,73 +738,40 @@ final class MemoryPressureMonitor: ObservableObject {
     ) -> [MemoryAppConsumer] {
         guard !candidates.isEmpty else { return [] }
 
-        let estimatedCount = max(512, Int(proc_listallpids(nil, 0)) + 64)
-        var pids = [pid_t](repeating: 0, count: estimatedCount)
-        let bytesWritten = pids.withUnsafeMutableBytes { rawBuf -> Int32 in
-            guard let base = rawBuf.baseAddress else { return 0 }
-            return proc_listallpids(base, Int32(rawBuf.count))
+        let targets = candidates.map {
+            ProcessAttributionHelper.TargetApp(id: $0.id, rootPID: $0.rootPID, bundlePath: $0.id)
         }
-        guard bytesWritten > 0 else { return [] }
-        // 注意：proc_listallpids 返回值为填入数组的 PID 个数（部分版本返回字节或个数，取安全上界并过滤 pid > 0）
-        let slotLimit = min(pids.count, Int(bytesWritten))
-
-        var footprintByAppIndex = [Int64](repeating: 0, count: candidates.count)
-        var procCountByAppIndex = [Int](repeating: 0, count: candidates.count)
-
-        var pidToCandidateIndex: [pid_t: Int] = [:]
-        for (idx, cand) in candidates.enumerated() {
-            pidToCandidateIndex[cand.rootPID] = idx
-        }
-
-        let pathBufferLen = UInt32(4 * MAXPATHLEN)
-        var pathBuf = [CChar](repeating: 0, count: Int(pathBufferLen))
-
-        for i in 0..<slotLimit {
-            let pid = pids[i]
-            guard pid > 0 else { continue }
-
-            var matchedIdx: Int? = pidToCandidateIndex[pid]
-            if matchedIdx == nil {
-                let pathLen = proc_pidpath(pid, &pathBuf, pathBufferLen)
-                if pathLen > 0 {
-                    let execPath = String(cString: pathBuf)
-                    // 快速剪枝 macOS 系统守护进程，减少不必要的线性前缀扫描
-                    if execPath.hasPrefix("/System/")
-                        || execPath.hasPrefix("/usr/")
-                        || execPath.hasPrefix("/sbin/")
-                        || execPath.hasPrefix("/bin/")
-                        || execPath.hasPrefix("/Library/Apple/") {
-                        continue
-                    }
-                    for (cIdx, cand) in candidates.enumerated() where execPath.hasPrefix(cand.bundlePathPrefix) {
-                        matchedIdx = cIdx
-                        break
-                    }
-                }
-            }
-
-            guard let appIdx = matchedIdx else { continue }
-            let footprint = queryProcessPhysicalFootprint(pid: pid)
-            if footprint > 0 {
-                footprintByAppIndex[appIdx] += footprint
-                procCountByAppIndex[appIdx] += 1
-            }
-        }
+        let pidsByAppIndex = ProcessAttributionHelper.attributedPIDsByTargetIndex(for: targets)
 
         var consumers: [MemoryAppConsumer] = []
         consumers.reserveCapacity(candidates.count)
-        for (idx, cand) in candidates.enumerated() where footprintByAppIndex[idx] > 0 {
-            consumers.append(
-                MemoryAppConsumer(
-                    id: cand.id,
-                    pid: cand.rootPID,
-                    name: cand.name,
-                    bundleIdentifier: cand.bundleIdentifier,
-                    footprintBytes: footprintByAppIndex[idx],
-                    processCount: max(1, procCountByAppIndex[idx]),
-                    icon: cand.icon
+        for (idx, cand) in candidates.enumerated() {
+            let appPIDs = pidsByAppIndex[idx]
+            guard !appPIDs.isEmpty else { continue }
+
+            var totalFootprint: Int64 = 0
+            var countedProcs = 0
+            for pid in appPIDs {
+                let footprint = queryProcessPhysicalFootprint(pid: pid)
+                if footprint > 0 {
+                    totalFootprint += footprint
+                    countedProcs += 1
+                }
+            }
+
+            if totalFootprint > 0 {
+                consumers.append(
+                    MemoryAppConsumer(
+                        id: cand.id,
+                        pid: cand.rootPID,
+                        name: cand.name,
+                        bundleIdentifier: cand.bundleIdentifier,
+                        footprintBytes: totalFootprint,
+                        processCount: max(1, countedProcs),
+                        icon: cand.icon
+                    )
                 )
-            )
+            }
         }
 
         consumers.sort { $0.footprintBytes > $1.footprintBytes }
