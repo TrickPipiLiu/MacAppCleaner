@@ -1,13 +1,14 @@
 # MacAppCleaner
 
-[![Build & Safety Audit CI](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/ci.yml/badge.svg)](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/ci.yml)
+[![CI — Build & Safety Audit](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/ci.yml/badge.svg)](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/ci.yml)
+[![Release — Universal Package & Publish](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/release.yml/badge.svg)](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014.0%2B-blue)
 ![Swift](https://img.shields.io/badge/swift-5.10-orange)
 
 **原生 Swift 打造的 macOS 一键安全体检、应用连根卸载、空间透视雷达、架构瘦身与开发者全栈清理工具**
 
-[简体中文](./README.md) · [English](./README.en.md) · [发布说明 (v1.5.0)](./docs/RELEASE_NOTES.md) · [MIT License](./LICENSE)
+[简体中文](./README.md) · [English](./README.en.md) · [发布说明 (v1.5.1)](./docs/RELEASE_NOTES.md) · [提交与发版规范](./docs/RELEASE_WORKFLOW.md) · [贡献指南](./CONTRIBUTING.md) · [MIT License](./LICENSE)
 
 - **运行平台**：macOS 14.0+（Universal 双架构：Apple Silicon `arm64` + Intel `x86_64`）
 - **技术架构**：纯 Apple 公开原生框架（`SwiftUI` + `AppKit` + `Quartz` + `Security` + `ServiceManagement` + `CryptoKit` + `UserNotifications`），零第三方依赖、零 `xcselect` 命令行工具弹窗依赖
@@ -22,7 +23,7 @@
 - [核心特性](#核心特性)
 - [快捷键速查](#快捷键速查)
 - [安全设计](#安全设计)
-- [命令行自检](#命令行自检)
+- [命令行自检与单元测试](#命令行自检与单元测试)
 - [从源码编译与打包](#从源码编译与打包)
 - [项目目录结构](#项目目录结构)
 - [常见问题](#常见问题)
@@ -145,13 +146,22 @@ swift test
 
 > **多级稳定证书自动探测（更新免重授隐私权限）**：`build_app.sh` 按 `APPLE_SIGNING_IDENTITY` 环境变量 → `Developer ID Application:` → `Apple Development:`（免费 Apple ID 登录 Xcode 即可签发）→ 本机自签名 `"MacAppCleaner Local"` → Ad-hoc `-` 自动选择签名证书。命中任意稳定证书后，后续构建或应用内重启更新均永久保留「完全磁盘访问」等系统权限。
 
-### GitHub Actions 自动发版
+### GitHub Actions 标准化发版
 
-推送与 `Resources/Info.plist` 版本号一致的 `v*` 标签即可由 CI 自动运行 `swift test`、双架构编译与自检、打包并发布到 GitHub Release：
+仓库已将日常持续集成（`.github/workflows/ci.yml`）与标签发版（`.github/workflows/release.yml`）拆分为独立流水线，并通过 `scripts/release.sh` 提供统一发版门禁。完整流程见 [提交与发版规范](./docs/RELEASE_WORKFLOW.md)：
 
 ```bash
-git tag v1.5.0
-git push origin main --tags
+# 1. 同步更新版本号与构建号，并更新 docs/RELEASE_NOTES.md（及中英文 README）
+./scripts/release.sh --bump 1.5.2
+
+# 2. 本地门禁预检通过后提交并先推送 main（等待 ci.yml 变绿）
+./scripts/release.sh --check
+git add -A && git commit -m "chore(release): 准备发布 v1.5.2"
+git push origin main
+
+# 3. 创建带发布说明的附注标签并单独推送，触发 release.yml 自动打包发布全部 6 项资产
+./scripts/release.sh --tag
+git push origin v1.5.2
 ```
 
 ## 项目目录结构
@@ -159,8 +169,10 @@ git push origin main --tags
 ```text
 MacAppCleaner/
 ├── Package.swift                  # SwiftPM 包定义（零外部依赖，纯系统原生框架）
+├── CONTRIBUTING.md                # 开发规范、安全底线、Conventional Commits 与 PR 检查指南
 ├── docs/
 │   ├── RELEASE_NOTES.md           # GitHub Releases 新版本说明与小白安装指南
+│   ├── RELEASE_WORKFLOW.md        # 全链路开发、提交、CI/Release 分离与热修复/回滚规范
 │   └── screenshots/               # README 界面预览截图（不打入 .app 包体）
 ├── Resources/
 │   └── Info.plist                 # 应用元数据、版本号与 Dock 拖放 .app 声明
@@ -175,8 +187,13 @@ MacAppCleaner/
 │   ├── generate_icon.swift        # 基于 CoreGraphics / ImageIO 动态绘制生成 AppIcon.icns
 │   ├── generate_dmg_assets.swift  # 动态绘制 DMG Retina 引导背景与矢量《首次打不开请点我.pdf》
 │   ├── build_app.sh               # Release 双架构编译 + 多级证书探测 + 安全自检 + --zip/.sha256
-│   └── build_dmg.sh               # 一键生成带图文指南的 .dmg 镜像与免拦解压版 .zip
-└── .github/workflows/ci.yml       # swift test + 双架构构建自检 CI，打 tag 自动发布 Release
+│   ├── build_dmg.sh               # 一键生成带图文指南的 .dmg 镜像与免拦解压版 .zip
+│   └── release.sh                 # 标准化发版辅助脚本（--bump / --check / --tag）
+└── .github/
+    ├── workflows/ci.yml           # 日常 main/PR 持续集成（swift test + 双架构编译 + 并发去重）
+    ├── workflows/release.yml      # 独立 v* 标签发版流水线（一致性校验 + 6 项资产构建与发布）
+    ├── pull_request_template.md   # 标准化 PR 变更与验证检查模板
+    └── ISSUE_TEMPLATE/            # 标准化 Bug 反馈与功能建议模板
 ```
 
 ## 常见问题
@@ -198,11 +215,11 @@ MacAppCleaner/
 
 ## 参与贡献
 
-欢迎提交 Issue 与 Pull Request：
+欢迎提交 Issue 与 Pull Request，请先阅读 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [docs/RELEASE_WORKFLOW.md](./docs/RELEASE_WORKFLOW.md)：
 
-1. Fork 并创建特性分支（`git checkout -b feature/your-feature`）。
-2. 保证 `swift test` 与 `./scripts/build_app.sh` 全部通过。
-3. 若改动了扫描、清理或更新逻辑，请在 `SelfTestRunner` 或 `Tests/MacAppCleanerTests` 中补充对应回归用例。
+1. 从 `main` 创建规范分支（如 `feat/your-feature` 或 `fix/your-fix`），提交遵循简体中文 Conventional Commits。
+2. 提交前确保 `swift test` 与 `./scripts/build_app.sh` 全部通过且零编译警告。
+3. 若改动了扫描、清理、提权或自动更新逻辑，请在 `SelfTestRunner` 或 `Tests/MacAppCleanerTests` 中补充对应回归用例，并同步更新相关文档。
 
 ## 开源协议
 

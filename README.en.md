@@ -1,13 +1,14 @@
 # MacAppCleaner
 
-[![Build & Safety Audit CI](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/ci.yml/badge.svg)](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/ci.yml)
+[![CI — Build & Safety Audit](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/ci.yml/badge.svg)](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/ci.yml)
+[![Release — Universal Package & Publish](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/release.yml/badge.svg)](https://github.com/TrickPipiLiu/MacAppCleaner/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014.0%2B-blue)
 ![Swift](https://img.shields.io/badge/swift-5.10-orange)
 
 **Native Swift macOS One-Click Smart Care, Deep App Uninstaller, Space Lens Radar, Universal Binary Thinner & Developer Cleaner**
 
-[简体中文](./README.md) · [English](./README.en.md) · [Release Notes (v1.5.0)](./docs/RELEASE_NOTES.md) · [MIT License](./LICENSE)
+[简体中文](./README.md) · [English](./README.en.md) · [Release Notes (v1.5.1)](./docs/RELEASE_NOTES.md) · [Release Workflow](./docs/RELEASE_WORKFLOW.md) · [Contributing](./CONTRIBUTING.md) · [MIT License](./LICENSE)
 
 - **Platform**: macOS 14.0+ (**Universal Binary: Apple Silicon `arm64` + Intel `x86_64`**)
 - **Stack**: 100% native public Apple frameworks (`SwiftUI`, `AppKit`, `Quartz`, `Security`, `ServiceManagement`, `CryptoKit`, `UserNotifications`), zero third-party dependencies and zero `xcselect` developer-tools popups
@@ -22,7 +23,7 @@
 - [Key Features](#key-features)
 - [Keyboard Shortcuts](#keyboard-shortcuts)
 - [Safety Design](#safety-design)
-- [Command-Line Self-Test](#command-line-self-test)
+- [Command-Line Self-Test & Unit Tests](#command-line-self-test--unit-tests)
 - [Build & Packaging](#build--packaging)
 - [Project Layout](#project-layout)
 - [FAQ](#faq)
@@ -122,11 +123,20 @@ Requires **macOS 14.0+** with Xcode or Xcode Command Line Tools (`xcode-select -
 
 ### Automated Release via GitHub Actions
 
-Push a `v*` tag matching `CFBundleShortVersionString` in `Resources/Info.plist`:
+Daily CI (`.github/workflows/ci.yml`) and tag-based releases (`.github/workflows/release.yml`) are separated into dedicated workflows and gated by `scripts/release.sh` (see [docs/RELEASE_WORKFLOW.md](./docs/RELEASE_WORKFLOW.md)):
 
 ```bash
-git tag v1.5.0
-git push origin main --tags
+# 1. Bump Info.plist & AppUpdateChecker fallback version/build, then update docs/RELEASE_NOTES.md
+./scripts/release.sh --bump 1.5.2
+
+# 2. Run preflight checks, commit, and push main first (wait for ci.yml to pass)
+./scripts/release.sh --check
+git add -A && git commit -m "chore(release): 准备发布 v1.5.2"
+git push origin main
+
+# 3. Create annotated tag from docs/RELEASE_NOTES.md and push the tag to trigger release.yml
+./scripts/release.sh --tag
+git push origin v1.5.2
 ```
 
 ## Project Layout
@@ -134,8 +144,10 @@ git push origin main --tags
 ```text
 MacAppCleaner/
 ├── Package.swift                  # SwiftPM manifest (zero external dependencies)
+├── CONTRIBUTING.md                # Contribution guidelines, safety invariants & PR checklist
 ├── docs/
 │   ├── RELEASE_NOTES.md           # GitHub Releases changelog & novice install guide
+│   ├── RELEASE_WORKFLOW.md        # End-to-end commit, CI/Release split, hotfix & rollback workflow
 │   └── screenshots/               # README UI screenshots (excluded from .app bundle)
 ├── Resources/
 │   └── Info.plist                 # App metadata, version, and Dock .app drop declaration
@@ -150,8 +162,13 @@ MacAppCleaner/
 │   ├── generate_icon.swift        # CoreGraphics / ImageIO AppIcon.icns generator
 │   ├── generate_dmg_assets.swift  # Retina DMG background & novice PDF guide generator
 │   ├── build_app.sh               # Universal Release build + multi-tier cert detection + self-test + --zip/.sha256
-│   └── build_dmg.sh               # Unified DMG + clean ZIP + SHA-256 builder (local & CI)
-└── .github/workflows/ci.yml       # swift test + Universal build, tag-version gate, and Release publisher
+│   ├── build_dmg.sh               # Unified DMG + clean ZIP + SHA-256 builder (local & CI)
+│   └── release.sh                 # Standardized release helper (--bump / --check / --tag)
+└── .github/
+    ├── workflows/ci.yml           # Daily main/PR CI (swift test + Universal build + concurrency dedup)
+    ├── workflows/release.yml      # Dedicated v* tag release pipeline (consistency gate + 6-asset publish)
+    ├── pull_request_template.md   # Standardized PR template & verification checklist
+    └── ISSUE_TEMPLATE/            # Standardized Bug Report & Feature Request templates
 ```
 
 ## FAQ
@@ -170,9 +187,11 @@ No. There are zero analytics or crash-reporting SDKs. All scans and cleanups run
 
 ## Contributing
 
-1. Fork and create a feature branch (`git checkout -b feature/your-feature`).
-2. Ensure `swift test` and `./scripts/build_app.sh` pass cleanly.
-3. Add regression coverage in `SelfTestRunner` or `Tests/MacAppCleanerTests` when modifying scanning, cleanup, or update logic.
+Please review [CONTRIBUTING.md](./CONTRIBUTING.md) and [docs/RELEASE_WORKFLOW.md](./docs/RELEASE_WORKFLOW.md) before opening a PR:
+
+1. Branch from `main` (`feat/your-feature` or `fix/your-fix`) and follow Conventional Commits.
+2. Ensure `swift test` and `./scripts/build_app.sh` pass with zero compiler warnings.
+3. Add regression coverage in `SelfTestRunner` or `Tests/MacAppCleanerTests` when modifying scanning, cleanup, privileged operations, or update logic, and keep documentation in sync.
 
 ## License
 
