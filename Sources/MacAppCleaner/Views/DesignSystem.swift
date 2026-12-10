@@ -392,10 +392,10 @@ struct StatusTagPill: View {
         HStack(spacing: 4) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
             }
             Text(text)
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
         }
         .padding(.horizontal, 7.5)
@@ -711,7 +711,7 @@ struct MetricSummaryCard: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                 Text(subtitle)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(AppTheme.textTertiary)
                     .lineLimit(1)
             }

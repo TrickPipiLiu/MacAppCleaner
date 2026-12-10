@@ -16,6 +16,10 @@ struct AppUninstallerView: View {
         viewModel.currentAppLeftovers.contains { $0.isSelected && $0.requiresAdmin }
     }
 
+    private var isResetOnlyMode: Bool {
+        selectedLeftoverCount > 0 && !viewModel.currentAppLeftovers.contains { $0.isSelected && $0.category == .appBundle }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // 统一 84pt 顶栏（与左侧边栏顶部分割线 100% 像素级水平贯通，支持拖拽与双击自动缩放）
@@ -187,7 +191,7 @@ struct AppUninstallerView: View {
                                 viewModel.selectedSection = .safetyAudit
                             } label: {
                                 Text("已忽略 \(viewModel.ignoredAppsCount) 款 ▸")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(AppTheme.brand)
                             }
                             .buttonStyle(.plain)
@@ -236,7 +240,10 @@ struct AppUninstallerView: View {
                                             tone: app.installSource == .appStore ? .ocean : .emerald
                                         )
 
-                                        StatusTagPill(text: "v\(app.version)", tone: .slate)
+                                        Text("· v\(app.version)")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(AppTheme.textTertiary)
+                                            .lineLimit(1)
                                     }
 
                                     Text(app.bundleIdentifier.isEmpty ? "无 Bundle Identifier" : app.bundleIdentifier)
@@ -339,6 +346,12 @@ struct AppUninstallerView: View {
                                     .buttonStyle(SubtleSecondaryButtonStyle())
                                     .help("仅勾选应用本体与纯缓存，100% 保留本地聊天记录、笔记归档、数据库连接与个人设置")
 
+                                    Button("重置缓存与配置（保本体）") {
+                                        viewModel.setResetAppConfigAndCacheSelection()
+                                    }
+                                    .buttonStyle(SubtleSecondaryButtonStyle())
+                                    .help("保留 .app 应用本体与 Application Support / Containers 用户数据，仅将缓存、偏好设置与临时状态移入废纸篓")
+
                                     Button("全部取消") {
                                         viewModel.setAllLeftoversSelection(false)
                                     }
@@ -429,10 +442,14 @@ struct AppUninstallerView: View {
                         }
 
                         StickyActionFooter(
-                            safetyHint: "所有勾选项仅移入系统「废纸篓」并留存审计路径，绝不调用 rm 直接抹除",
+                            safetyHint: isResetOnlyMode
+                                ? "保本体清理模式：保留 .app 应用本体，仅将所选缓存、状态或配置移入废纸篓（随时可一键放回原处）"
+                                : "所有勾选项仅移入系统「废纸篓」并留存审计路径，绝不调用 rm 直接抹除",
                             selectedCount: selectedLeftoverCount,
                             selectedBytes: selectedLeftoverBytes,
-                            buttonTitle: viewModel.isExecutingCleanup ? "正在安全移入废纸篓..." : "连根移入废纸篓",
+                            buttonTitle: viewModel.isExecutingCleanup
+                                ? "正在安全移入废纸篓..."
+                                : (isResetOnlyMode ? "清理所选配置并移入废纸篓" : "连根移入废纸篓"),
                             isProcessing: viewModel.isExecutingCleanup
                         ) {
                             viewModel.showAppUninstallConfirm = true
@@ -450,17 +467,26 @@ struct AppUninstallerView: View {
             }
         }
         .confirmationDialog(
-            "确认将「\(viewModel.selectedApp?.displayName ?? "")」及关联残留移入废纸篓？",
+            isResetOnlyMode
+                ? "确认清理「\(viewModel.selectedApp?.displayName ?? "")」所选缓存与配置（保留本体）？"
+                : "确认将「\(viewModel.selectedApp?.displayName ?? "")」及关联残留移入废纸篓？",
             isPresented: $viewModel.showAppUninstallConfirm,
             titleVisibility: .visible
         ) {
-            Button("移入废纸篓（共 \(selectedLeftoverCount) 项，\(ByteFormatter.string(from: selectedLeftoverBytes))）", role: .destructive) {
+            Button(
+                isResetOnlyMode
+                    ? "确认清理（保留本体 · 移入 \(selectedLeftoverCount) 项，\(ByteFormatter.string(from: selectedLeftoverBytes))）"
+                    : "移入废纸篓（共 \(selectedLeftoverCount) 项，\(ByteFormatter.string(from: selectedLeftoverBytes))）",
+                role: .destructive
+            ) {
                 Task { await viewModel.executeAppUninstall() }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            if let app = viewModel.selectedApp, app.isSensitiveUserDataApp {
-                Text("注意：「\(app.displayName)」可能包含本地聊天记录、笔记归档或数据库连接配置！\n\n• 若准备彻底弃用该软件：点击移入废纸篓（清空废纸篓前仍可在「清理审计日志」一键放回原处）；\n• 若仅想重新安装修复软件：请点取消并改选「重装修复保数据」。")
+            if isResetOnlyMode {
+                Text("本次操作将保留「\(viewModel.selectedApp?.displayName ?? "")」应用本体（.app），仅把勾选的缓存、状态或配置项移入系统废纸篓。\n\n若清理后需要找回原配置，随时可在「清理审计日志」一键原位还原。")
+            } else if let app = viewModel.selectedApp, app.isSensitiveUserDataApp {
+                Text("注意：「\(app.displayName)」可能包含本地聊天记录、笔记归档或数据库连接配置！\n\n• 若准备彻底弃用该软件：点击移入废纸篓（清空废纸篓前仍可在「清理审计日志」一键放回原处）；\n• 若仅想重新安装修复软件：请点取消并改选「重装修复保数据」或「重置缓存与配置（保本体）」。")
             } else {
                 Text("若目标应用正在运行将自动先优雅退出；所有文件均进入系统废纸篓，误删可在「清理审计日志」一键放回原处。")
             }
@@ -604,9 +630,9 @@ private struct AppSourceMiniBadge: View {
 
         HStack(spacing: 3) {
             Image(systemName: source.icon)
-                .font(.system(size: 8.5, weight: .bold))
+                .font(.system(size: 9, weight: .bold))
             Text(source.badgeText)
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(.system(size: 10, weight: .semibold))
         }
         .padding(.horizontal, 5.5)
         .padding(.vertical, 2)

@@ -72,7 +72,8 @@ struct MenuBarContentView: View {
             MenuBarWindowAutoSizer(layoutSignature: layoutSignature)
         )
         .frame(width: 358, alignment: .top)
-        .background(AppTheme.canvasBackground)
+        .background(.ultraThinMaterial)
+        .background(AppTheme.canvasBackground.opacity(0.78))
         .transaction { txn in
             // 禁止 SwiftUI 自身逐帧插值外层高度，将高度伸缩权 100% 交给 MenuBarWindowAutoSizer 单次 AppKit 动画，彻底消除双重动画互搏抖动
             txn.animation = nil
@@ -126,7 +127,7 @@ struct MenuBarContentView: View {
                     .font(.system(size: 12.5, weight: .bold, design: .rounded))
                     .foregroundStyle(AppTheme.textPrimary)
                 Text(uiState.showSettings ? "自定义状态栏指标与开机守护" : (watcher.isMonitoring ? "磁盘、内存与 CPU 实时守护中" : "废纸篓监听已暂停"))
-                    .font(.system(size: 10))
+                    .font(.system(size: 11))
                     .foregroundStyle(AppTheme.textTertiary)
                     .lineLimit(1)
             }
@@ -252,7 +253,7 @@ struct MenuBarContentView: View {
                     }
 
                     Text("已用 \(ByteFormatter.string(from: snap.usedBytes)) / 总计 \(ByteFormatter.string(from: snap.totalBytes))")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .monospacedDigit()
                         .foregroundStyle(AppTheme.textTertiary)
                         .lineLimit(1)
@@ -262,10 +263,10 @@ struct MenuBarContentView: View {
             if diskMonitor.isBelowAlertThreshold {
                 HStack(spacing: 5) {
                     Image(systemName: "bell.badge.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(AppTheme.danger)
                     Text("可用空间低于 \(diskMonitor.lowSpaceThreshold.rawValue) GB 预警线，建议执行安全体检。")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(AppTheme.danger)
                         .lineLimit(1)
                 }
@@ -471,7 +472,7 @@ struct MenuBarContentView: View {
                 ProgressView()
                     .controlSize(.mini)
                 Text("正在安全释放系统文件缓存（不会关闭任何应用）...")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AppTheme.brand)
             }
             .padding(.horizontal, 8)
@@ -551,7 +552,7 @@ struct MenuBarContentView: View {
 
         if let feedback = memoryMonitor.lastQuitFeedback {
             Text(feedback)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(memoryMonitor.lastFeedbackIsWarning ? AppTheme.ochre : AppTheme.sage)
                 .lineLimit(2)
         }
@@ -577,12 +578,12 @@ struct MenuBarContentView: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(tint)
                     Text(advice.headline)
-                        .font(.system(size: 10.5, weight: .bold))
+                        .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(tint)
                         .lineLimit(1)
                 }
                 Text(advice.detail)
-                    .font(.system(size: 10))
+                    .font(.system(size: 11))
                     .foregroundStyle(AppTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -609,7 +610,7 @@ struct MenuBarContentView: View {
                 }
 
                 Text("当前占用 CPU \(pendingCPUApp.formattedPercent)。退出前请确认没有进行中的编译、渲染或未保存文档；仅发送温和退出信号，绝不强制结束进程。")
-                    .font(.system(size: 10))
+                    .font(.system(size: 11))
                     .foregroundStyle(AppTheme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -740,7 +741,7 @@ struct MenuBarContentView: View {
 
         if let feedback = cpuMonitor.lastQuitFeedback {
             Text(feedback)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(cpuMonitor.lastFeedbackIsWarning ? AppTheme.ochre : AppTheme.sage)
                 .lineLimit(2)
         }
@@ -822,7 +823,7 @@ struct MenuBarContentView: View {
             VStack(alignment: .leading, spacing: 7.5) {
                 HStack(spacing: 6) {
                     Text("状态栏显示指标")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(AppTheme.textSecondary)
 
                     Spacer(minLength: 4)
@@ -869,7 +870,7 @@ struct MenuBarContentView: View {
             // 卡片 B：空间预警线与后台守护
             VStack(alignment: .leading, spacing: 7.5) {
                 Text("空间预警与后台守护")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppTheme.textSecondary)
 
                 HStack(spacing: 7) {

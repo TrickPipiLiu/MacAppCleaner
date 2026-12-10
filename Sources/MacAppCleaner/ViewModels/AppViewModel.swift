@@ -93,7 +93,13 @@ final class AppViewModel: ObservableObject {
 
     static weak var shared: AppViewModel?
 
-    @Published var selectedSection: SidebarSection = .smartCare
+    @Published var selectedSection: SidebarSection = .smartCare {
+        didSet {
+            if !preferences.isDeveloperMode && AppPreferencesStore.isDeveloperOnlySection(selectedSection) {
+                preferences.experienceMode = .developer
+            }
+        }
+    }
     @Published var isDropTargetHighlighted: Bool = false
 
     // 个人永久忽略白名单状态
@@ -108,6 +114,7 @@ final class AppViewModel: ObservableObject {
     @Published var showSmartCareConfirm: Bool = false
     @Published var lastSmartCareFreedBytes: Int64? = nil
     @Published var hasFullDiskAccess: Bool = false
+    @Published private(set) var restrictedSandboxContainerCount: Int = 0
 
     // 模块 1：已安装应用卸载 + 预缓存 O(1) 排序汇总结果 + 后台并发汇总「本体 + 关联残留」总体积
     @Published var installedApps: [InstalledApp] = [] {
@@ -166,6 +173,8 @@ final class AppViewModel: ObservableObject {
     private var smartCareScanGen = UUID()
     private var smartCareCancelBox = ScanCancellationToken()
     private var orphanScanGen = UUID()
+    private var permissionProbeTask: Task<Void, Never>?
+    private var hasCountedRestrictedContainersOnce: Bool = false
 
     // 模块 1.5：日常系统与应用垃圾清理
     @Published var systemJunkItems: [SystemJunkItem] = []
@@ -188,7 +197,8 @@ final class AppViewModel: ObservableObject {
     @Published var showOrphansConfirm: Bool = false
     @Published var isManualTrashScanning: Bool = false
 
-    // 独立领域 Store 与系统监控器（避免局部高频刷新扩散至无关页面）
+    // 独立领域 Store、产品偏好与系统监控器（避免局部高频刷新扩散至无关页面）
+    let preferences = AppPreferencesStore()
     let spaceLensStore = SpaceLensStore()
     let devCleanerStore = DevCleanerStore()
     let toolboxStore = SystemToolboxStore()
@@ -309,8 +319,33 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func refreshPermissionState() {
-        hasFullDiskAccess = PermissionManager.hasFullDiskAccess()
+    func refreshPermissionState(forceSandboxRecount: Bool = false) {
+        let granted = PermissionManager.hasFullDiskAccess()
+        hasFullDiskAccess = granted
+        if granted {
+            permissionProbeTask?.cancel()
+            permissionProbeTask = nil
+            restrictedSandboxContainerCount = 0
+            hasCountedRestrictedContainersOnce = false
+        } else if !hasCountedRestrictedContainersOnce || forceSandboxRecount {
+            permissionProbeTask?.cancel()
+            permissionProbeTask = Task { [weak self] in
+                let count = await Task.detached(priority: .utility) {
+                    PermissionManager.countProtectedSandboxContainers()
+                }.value
+                guard !Task.isCancelled, let self, !self.hasFullDiskAccess else { return }
+                self.restrictedSandboxContainerCount = count
+                self.hasCountedRestrictedContainersOnce = true
+            }
+        }
+    }
+
+    /// 切换「标准模式 / 极客与开发模式」，切回标准模式时自动平滑退出极客专属页
+    func setExperienceMode(_ mode: WorkspaceExperienceMode) {
+        preferences.experienceMode = mode
+        if mode == .standard && AppPreferencesStore.isDeveloperOnlySection(selectedSection) {
+            selectedSection = .smartCare
+        }
     }
 
     // MARK: - 模块 1：应用扫描与「本体 + 关联残留」合并总体积并发计算
@@ -644,6 +679,23 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    /// 应用一键重置模式（Reset App）：保留 .app 本体不卸载，统一仅勾选纯缓存、偏好设置、日志与临时状态，绝不自动勾选 Application Support / Containers 用户数据目录
+    func setResetAppConfigAndCacheSelection() {
+        let safeResetCategories: Set<LeftoverCategory> = [
+            .caches, .preferences, .savedState, .logsAndCrash, .httpWebKit
+        ]
+        var updated = currentAppLeftovers
+        for idx in updated.indices {
+            let item = updated[idx]
+            let isConfident = (item.confidence == .exact || item.confidence == .high)
+            updated[idx].isSelected = isConfident && safeResetCategories.contains(item.category)
+        }
+        currentAppLeftovers = updated
+        if let appID = selectedAppID {
+            cachedLeftoversByAppID[appID] = updated
+        }
+    }
+
     func executeAppUninstall() async {
         guard let app = selectedApp else { return }
         let selectedItems = currentAppLeftovers.filter(\.isSelected)
@@ -663,18 +715,20 @@ final class AppViewModel: ObservableObject {
 
         let appName = app.displayName
         let bundleID = app.bundleIdentifier
+        let includesBundle = selectedItems.contains { $0.category == .appBundle }
+        let opType = includesBundle ? "应用连根卸载" : "清理所选缓存与配置（保留本体）"
         let outcome = await Task.detached(priority: .userInitiated) {
             CleanerService.moveItemsToTrash(
                 items: selectedItems,
                 targetName: appName,
                 bundleIdentifier: bundleID,
-                operationType: "应用连根卸载"
+                operationType: opType
             )
         }.value
 
         isExecutingCleanup = false
         historyStore.reload()
-        presentCleanupOutcome(outcome, titlePrefix: "「\(appName)」清理完成")
+        presentCleanupOutcome(outcome, titlePrefix: includesBundle ? "「\(appName)」卸载清理完成" : "「\(appName)」缓存与配置清理完成（本体已保留）")
 
         // 增量更新内存态，避免全盘重扫导致列表闪动与丢失浏览位置
         let trashedPaths = Set((outcome.record?.entries ?? []).map(\.originalPath))

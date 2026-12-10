@@ -4,11 +4,21 @@ import UniformTypeIdentifiers
 struct MainWindowView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var loginItemManager: LoginItemManager
+    @ObservedObject private var preferences: AppPreferencesStore
     @Environment(\.openWindow) private var openWindow
 
-    private let cleanupHubs: [SidebarNavHub] = [
-        .smartCare, .appManagement, .junkAndRemnants, .spaceAnalysis, .developerCaches
-    ]
+    init(viewModel: AppViewModel, loginItemManager: LoginItemManager) {
+        self.viewModel = viewModel
+        self.loginItemManager = loginItemManager
+        self.preferences = viewModel.preferences
+    }
+
+    private var cleanupHubs: [SidebarNavHub] {
+        if preferences.isDeveloperMode {
+            return [.smartCare, .appManagement, .junkAndRemnants, .spaceAnalysis, .developerCaches]
+        }
+        return [.smartCare, .appManagement, .junkAndRemnants, .spaceAnalysis]
+    }
 
     private let systemHubs: [SidebarNavHub] = [
         .systemToolbox, .guardianCenter
@@ -43,7 +53,7 @@ struct MainWindowView: View {
                                 .font(.system(size: 14.5, weight: .bold, design: .rounded))
                                 .foregroundStyle(AppTheme.textPrimary)
                             Text("专有深度清理引擎")
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(AppTheme.textTertiary)
                         }
 
@@ -61,11 +71,12 @@ struct MainWindowView: View {
                         .frame(height: 1)
                 }
 
-                // 中部 7 大聚合主导航（隔离悬停状态到独立子视图，零主窗口重绘、零 Color.clear 暗闪、零行间死区）
+                // 中部渐进式聚合主导航（隔离悬停状态到独立子视图，零主窗口重绘、零 Color.clear 暗闪、零行间死区）
                 SidebarNavigationColumn(
                     cleanupHubs: cleanupHubs,
                     systemHubs: systemHubs,
-                    selectedSection: viewModel.selectedSection
+                    selectedSection: viewModel.selectedSection,
+                    isDeveloperMode: preferences.isDeveloperMode
                 ) { chosen in
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
                         viewModel.selectedSection = chosen
@@ -74,23 +85,30 @@ struct MainWindowView: View {
 
                 Spacer(minLength: 8)
 
-                // 底部圆角容量与安全运行状态舱
+                // 底部圆角容量、模式切换与安全运行状态舱
                 SidebarBottomStatusPod(
                     diskMonitor: viewModel.diskMonitor,
                     watcher: viewModel.trashWatcher,
                     loginItemManager: loginItemManager,
+                    preferences: preferences,
                     onTapDisk: {
                         viewModel.selectedSection = .trashMonitor
                     },
                     onTapSafety: {
                         viewModel.selectedSection = .safetyAudit
+                    },
+                    onSwitchMode: { mode in
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                            viewModel.setExperienceMode(mode)
+                        }
                     }
                 )
                 .padding(.horizontal, 12)
                 .padding(.bottom, 14)
             }
             .frame(width: 244)
-            .background(AppTheme.sidebarBackground)
+            .background(.ultraThinMaterial)
+            .background(AppTheme.sidebarBackground.opacity(0.72))
 
             // 垂直像素分割线
             Rectangle()
@@ -133,13 +151,18 @@ struct MainWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if !viewModel.hasFullDiskAccess {
-                    FullDiskAccessBanner(onOpenSettings: {
-                        PermissionManager.openFullDiskAccessSettings()
-                    }, onRevealApp: {
-                        PermissionManager.revealCurrentApplicationInFinder()
-                    }, onRecheck: {
-                        viewModel.refreshPermissionState()
-                    })
+                    FullDiskAccessBanner(
+                        restrictedSandboxCount: viewModel.restrictedSandboxContainerCount,
+                        onOpenSettings: {
+                            PermissionManager.openFullDiskAccessSettings()
+                        },
+                        onRevealApp: {
+                            PermissionManager.revealCurrentApplicationInFinder()
+                        },
+                        onRecheck: {
+                            viewModel.refreshPermissionState(forceSandboxRecount: true)
+                        }
+                    )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -254,11 +277,11 @@ private enum SidebarNavHub: String, Identifiable {
         }
     }
 
-    var subtitle: String {
+    func subtitle(isDeveloperMode: Bool) -> String {
         switch self {
         case .smartCare: return "纯安全缓存一键总览"
-        case .appManagement: return "连根卸载 · 架构瘦身"
-        case .junkAndRemnants: return "日常垃圾 · 孤儿 · 服务"
+        case .appManagement: return isDeveloperMode ? "连根卸载 · 架构瘦身" : "连根卸载 · 一键重置"
+        case .junkAndRemnants: return isDeveloperMode ? "日常垃圾 · 孤儿 · 服务" : "日常垃圾 · 孤儿残留"
         case .spaceAnalysis: return "占比雷达 · 大文件去重"
         case .developerCaches: return "包缓存 · 工程 · AI 模型"
         case .systemToolbox: return "本地快照 · 系统急救"
@@ -266,24 +289,27 @@ private enum SidebarNavHub: String, Identifiable {
         }
     }
 
-    var children: [SidebarSection] {
+    func children(isDeveloperMode: Bool) -> [SidebarSection] {
+        let all: [SidebarSection]
         switch self {
-        case .smartCare: return [.smartCare]
-        case .appManagement: return [.uninstaller, .universalThinning]
-        case .junkAndRemnants: return [.systemJunk, .orphans, .daemonsAndReceipts]
-        case .spaceAnalysis: return [.spaceLens, .largeAndDuplicates]
-        case .developerCaches: return [.developerCaches]
-        case .systemToolbox: return [.systemToolbox]
-        case .guardianCenter: return [.trashMonitor, .safetyAudit, .history]
+        case .smartCare: all = [.smartCare]
+        case .appManagement: all = [.uninstaller, .universalThinning]
+        case .junkAndRemnants: all = [.systemJunk, .orphans, .daemonsAndReceipts]
+        case .spaceAnalysis: all = [.spaceLens, .largeAndDuplicates]
+        case .developerCaches: all = [.developerCaches]
+        case .systemToolbox: all = [.systemToolbox]
+        case .guardianCenter: all = [.trashMonitor, .safetyAudit, .history]
         }
+        guard !isDeveloperMode else { return all }
+        return all.filter { !AppPreferencesStore.isDeveloperOnlySection($0) }
     }
 
-    var primarySection: SidebarSection {
-        children.first ?? .smartCare
+    func primarySection(isDeveloperMode: Bool) -> SidebarSection {
+        children(isDeveloperMode: isDeveloperMode).first ?? .smartCare
     }
 
-    func contains(_ section: SidebarSection) -> Bool {
-        children.contains(section)
+    func contains(_ section: SidebarSection, isDeveloperMode: Bool) -> Bool {
+        children(isDeveloperMode: isDeveloperMode).contains(section)
     }
 
     static func shortLabel(for section: SidebarSection) -> String {
@@ -335,6 +361,7 @@ private struct SidebarNavigationColumn: View {
     let cleanupHubs: [SidebarNavHub]
     let systemHubs: [SidebarNavHub]
     let selectedSection: SidebarSection
+    let isDeveloperMode: Bool
     let onSelect: (SidebarSection) -> Void
     @StateObject private var hoverCoordinator = SidebarHoverCoordinator()
 
@@ -345,6 +372,7 @@ private struct SidebarNavigationColumn: View {
                     groupTitle: "空间深度清理",
                     hubs: cleanupHubs,
                     selectedSection: selectedSection,
+                    isDeveloperMode: isDeveloperMode,
                     hoverCoordinator: hoverCoordinator,
                     onSelect: onSelect
                 )
@@ -353,6 +381,7 @@ private struct SidebarNavigationColumn: View {
                     groupTitle: "系统急救与守护",
                     hubs: systemHubs,
                     selectedSection: selectedSection,
+                    isDeveloperMode: isDeveloperMode,
                     hoverCoordinator: hoverCoordinator,
                     onSelect: onSelect
                 )
@@ -361,7 +390,7 @@ private struct SidebarNavigationColumn: View {
             .padding(.vertical, 12)
         }
         .onChange(of: selectedSection) { _, newSection in
-            if let collapsed = hoverCoordinator.collapsedActiveHub, !collapsed.contains(newSection) {
+            if let collapsed = hoverCoordinator.collapsedActiveHub, !collapsed.contains(newSection, isDeveloperMode: isDeveloperMode) {
                 hoverCoordinator.collapsedActiveHub = nil
             }
         }
@@ -377,20 +406,22 @@ private struct SidebarHubGroupBlock: View {
     let groupTitle: String
     let hubs: [SidebarNavHub]
     let selectedSection: SidebarSection
+    let isDeveloperMode: Bool
     @ObservedObject var hoverCoordinator: SidebarHoverCoordinator
     let onSelect: (SidebarSection) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(groupTitle)
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(AppTheme.textTertiary)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 5)
 
             ForEach(hubs) { hub in
-                let isHubActive = hub.contains(selectedSection)
-                let hasSubPages = hub.children.count > 1
+                let visibleChildren = hub.children(isDeveloperMode: isDeveloperMode)
+                let isHubActive = visibleChildren.contains(selectedSection)
+                let hasSubPages = visibleChildren.count > 1
                 let isExpanded = isHubActive && hasSubPages && (hoverCoordinator.collapsedActiveHub != hub)
                 let isHubHovered = (hoverCoordinator.current == .hub(hub))
                 let showLeafSelected = isHubActive && (!hasSubPages || !isExpanded)
@@ -401,7 +432,7 @@ private struct SidebarHubGroupBlock: View {
                     Button {
                         if !isHubActive {
                             hoverCoordinator.collapsedActiveHub = nil
-                            onSelect(hub.primarySection)
+                            onSelect(hub.primarySection(isDeveloperMode: isDeveloperMode))
                         } else if hasSubPages {
                             withAnimation(.easeOut(duration: 0.16)) {
                                 hoverCoordinator.collapsedActiveHub = (hoverCoordinator.collapsedActiveHub == hub) ? nil : hub
@@ -423,8 +454,8 @@ private struct SidebarHubGroupBlock: View {
                                     .font(.system(size: 13, weight: isHubActive ? .semibold : .medium))
                                     .foregroundStyle(isHubActive ? AppTheme.brand : AppTheme.textPrimary)
                                     .lineLimit(1)
-                                Text(hub.subtitle)
-                                    .font(.system(size: 10.5))
+                                Text(hub.subtitle(isDeveloperMode: isDeveloperMode))
+                                    .font(.system(size: 11))
                                     .foregroundStyle(
                                         isHubActive
                                             ? AppTheme.brand.opacity(0.76)
@@ -481,7 +512,7 @@ private struct SidebarHubGroupBlock: View {
                                 .padding(.vertical, 5)
 
                             VStack(alignment: .leading, spacing: 0) {
-                                ForEach(hub.children) { child in
+                                ForEach(visibleChildren) { child in
                                     let isChildSelected = (selectedSection == child)
                                     let isChildHovered = (hoverCoordinator.current == .child(child))
                                     let showChildHover = isChildHovered && !isChildSelected
@@ -554,6 +585,7 @@ private struct SidebarHubGroupBlock: View {
 }
 
 private struct FullDiskAccessBanner: View {
+    let restrictedSandboxCount: Int
     let onOpenSettings: () -> Void
     let onRevealApp: () -> Void
     let onRecheck: () -> Void
@@ -564,7 +596,9 @@ private struct FullDiskAccessBanner: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(AppTheme.ochre)
 
-            Text("开启「完全磁盘访问权限」可完整扫描 ~/Library/Containers 沙盒容器残留")
+            Text(restrictedSandboxCount > 0
+                 ? "检测到 \(restrictedSandboxCount) 个沙盒容器（~/Library/Containers）处于权限盲区，开启完全磁盘访问可深度清扫"
+                 : "开启「完全磁盘访问权限」可完整扫描 ~/Library/Containers 沙盒容器残留")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(AppTheme.textPrimary)
                 .lineLimit(1)
@@ -729,8 +763,10 @@ private struct SidebarBottomStatusPod: View {
     @ObservedObject var diskMonitor: DiskSpaceMonitor
     @ObservedObject var watcher: TrashWatcher
     @ObservedObject var loginItemManager: LoginItemManager
+    @ObservedObject var preferences: AppPreferencesStore
     let onTapDisk: () -> Void
     let onTapSafety: () -> Void
+    let onSwitchMode: (WorkspaceExperienceMode) -> Void
 
     var body: some View {
         let snap = diskMonitor.snapshot
@@ -744,6 +780,43 @@ private struct SidebarBottomStatusPod: View {
         }()
 
         VStack(alignment: .leading, spacing: 8) {
+            // 渐进式披露模式切换：标准模式 vs 极客与开发模式
+            HStack(spacing: 4) {
+                ForEach(WorkspaceExperienceMode.allCases) { mode in
+                    let isSelected = (preferences.experienceMode == mode)
+                    Button {
+                        onSwitchMode(mode)
+                    } label: {
+                        Text(mode.shortLabel + "模式")
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 24)
+                            .foregroundStyle(isSelected ? AppTheme.brand : AppTheme.textSecondary)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(AppTheme.cardSurface)
+                                        .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .strokeBorder(AppTheme.brand.opacity(0.22), lineWidth: 1)
+                                        }
+                                }
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.descriptionText)
+                }
+            }
+            .padding(2.5)
+            .background(AppTheme.subtleFill)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Rectangle()
+                .fill(AppTheme.dividerLine)
+                .frame(height: 1)
+
             Button(action: onTapDisk) {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {

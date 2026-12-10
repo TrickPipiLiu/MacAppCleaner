@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import MacAppCleaner
@@ -171,3 +172,132 @@ struct Phase3StoreCoordinationSuite {
         #expect(store.totalHistoricalRestoredCount == 1)
     }
 }
+
+@Suite("Phase 4 产品渐进式披露与一键重置")
+struct Phase4ExperienceAndResetSuite {
+
+    @Test("AppPreferencesStore 持久化体验模式并准确划分极客专属模块")
+    @MainActor
+    func preferencesPersistenceAndDeveloperSectionClassification() {
+        let suiteName = "com.trickpipiliu.MacAppCleaner.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store1 = AppPreferencesStore(userDefaults: defaults, homeDir: "/nonexistent-home-\(UUID().uuidString)")
+        store1.experienceMode = .standard
+        #expect(!store1.isDeveloperMode)
+
+        let store2 = AppPreferencesStore(userDefaults: defaults, homeDir: "/nonexistent-home-\(UUID().uuidString)")
+        #expect(store2.experienceMode == .standard)
+
+        store2.experienceMode = .developer
+        let store3 = AppPreferencesStore(userDefaults: defaults, homeDir: "/nonexistent-home-\(UUID().uuidString)")
+        #expect(store3.experienceMode == .developer)
+
+        #expect(AppPreferencesStore.isDeveloperOnlySection(.developerCaches))
+        #expect(AppPreferencesStore.isDeveloperOnlySection(.universalThinning))
+        #expect(AppPreferencesStore.isDeveloperOnlySection(.daemonsAndReceipts))
+        #expect(!AppPreferencesStore.isDeveloperOnlySection(.smartCare))
+        #expect(!AppPreferencesStore.isDeveloperOnlySection(.uninstaller))
+        #expect(!AppPreferencesStore.isDeveloperOnlySection(.systemJunk))
+    }
+
+    @Test("应用一键重置策略绝不勾选 .app 本体，且敏感应用自动保护用户数据")
+    @MainActor
+    func resetAppConfigAndCacheNeverSelectsBundle() {
+        let vm = AppViewModel()
+        let sensitiveApp = InstalledApp(
+            id: "/Applications/WeChat.app",
+            name: "WeChat",
+            localizedName: "微信",
+            bundleIdentifier: "com.tencent.xinWeChat",
+            version: "4.0",
+            executableName: "WeChat",
+            bundleURL: URL(fileURLWithPath: "/Applications/WeChat.app"),
+            bundleSizeBytes: 500_000_000,
+            lastModified: Date(),
+            teamIdentifier: "5A4RE8SF68",
+            signingAuthority: "Developer ID Application: Tencent",
+            isAppleProtected: false,
+            isInTrash: false,
+            icon: NSImage()
+        )
+        vm.installedApps = [sensitiveApp]
+        vm.selectedAppID = sensitiveApp.id
+        vm.currentAppLeftovers = [
+            LeftoverItem(id: "1", url: URL(fileURLWithPath: "/Applications/WeChat.app"), category: .appBundle, confidence: .exact, matchReason: "本体", sizeBytes: 500_000_000, requiresAdmin: false, isSelected: true),
+            LeftoverItem(id: "2", url: URL(fileURLWithPath: "/tmp/wechat/cache"), category: .caches, confidence: .exact, matchReason: "缓存", sizeBytes: 120_000_000, requiresAdmin: false, isSelected: false),
+            LeftoverItem(id: "3", url: URL(fileURLWithPath: "/tmp/wechat/prefs.plist"), category: .preferences, confidence: .exact, matchReason: "偏好", sizeBytes: 4_096, requiresAdmin: false, isSelected: false),
+            LeftoverItem(id: "4", url: URL(fileURLWithPath: "/tmp/wechat/support"), category: .appSupport, confidence: .exact, matchReason: "聊天数据", sizeBytes: 800_000_000, requiresAdmin: false, isSelected: true),
+            LeftoverItem(id: "5", url: URL(fileURLWithPath: "/tmp/wechat/heuristic"), category: .caches, confidence: .heuristic, matchReason: "低置信度", sizeBytes: 1_024, requiresAdmin: false, isSelected: true)
+        ]
+
+        vm.setResetAppConfigAndCacheSelection()
+
+        let byPath = Dictionary(uniqueKeysWithValues: vm.currentAppLeftovers.map { ($0.path, $0.isSelected) })
+        #expect(byPath["/Applications/WeChat.app"] == false)
+        #expect(byPath["/tmp/wechat/cache"] == true)
+        #expect(byPath["/tmp/wechat/prefs.plist"] == true)
+        #expect(byPath["/tmp/wechat/support"] == false)
+        #expect(byPath["/tmp/wechat/heuristic"] == false)
+    }
+
+    @Test("普通应用一键重置同样严禁自动勾选 .app 本体与 Application Support/Containers 用户数据")
+    @MainActor
+    func resetOrdinaryAppAlsoProtectsUserDataDirectories() {
+        let vm = AppViewModel()
+        let ordinaryApp = InstalledApp(
+            id: "/Applications/DemoNote.app",
+            name: "DemoNote",
+            localizedName: "DemoNote",
+            bundleIdentifier: "com.demo.note",
+            version: "1.2",
+            executableName: "DemoNote",
+            bundleURL: URL(fileURLWithPath: "/Applications/DemoNote.app"),
+            bundleSizeBytes: 80_000_000,
+            lastModified: Date(),
+            teamIdentifier: "TEAM123456",
+            signingAuthority: "Developer ID Application: Demo",
+            isAppleProtected: false,
+            isInTrash: false,
+            icon: NSImage()
+        )
+        vm.installedApps = [ordinaryApp]
+        vm.selectedAppID = ordinaryApp.id
+        vm.currentAppLeftovers = [
+            LeftoverItem(id: "1", url: URL(fileURLWithPath: "/Applications/DemoNote.app"), category: .appBundle, confidence: .exact, matchReason: "本体", sizeBytes: 80_000_000, requiresAdmin: false, isSelected: true),
+            LeftoverItem(id: "2", url: URL(fileURLWithPath: "/tmp/note/cache"), category: .caches, confidence: .exact, matchReason: "缓存", sizeBytes: 10_000_000, requiresAdmin: false, isSelected: false),
+            LeftoverItem(id: "3", url: URL(fileURLWithPath: "/tmp/note/prefs.plist"), category: .preferences, confidence: .exact, matchReason: "偏好", sizeBytes: 2_048, requiresAdmin: false, isSelected: false),
+            LeftoverItem(id: "4", url: URL(fileURLWithPath: "/tmp/note/support"), category: .appSupport, confidence: .exact, matchReason: "本地笔记与激活码", sizeBytes: 50_000_000, requiresAdmin: false, isSelected: true),
+            LeftoverItem(id: "5", url: URL(fileURLWithPath: "/tmp/note/container"), category: .containers, confidence: .exact, matchReason: "沙盒容器", sizeBytes: 30_000_000, requiresAdmin: false, isSelected: true)
+        ]
+
+        vm.setResetAppConfigAndCacheSelection()
+
+        let byPath = Dictionary(uniqueKeysWithValues: vm.currentAppLeftovers.map { ($0.path, $0.isSelected) })
+        #expect(byPath["/Applications/DemoNote.app"] == false)
+        #expect(byPath["/tmp/note/cache"] == true)
+        #expect(byPath["/tmp/note/prefs.plist"] == true)
+        #expect(byPath["/tmp/note/support"] == false)
+        #expect(byPath["/tmp/note/container"] == false)
+    }
+
+    @Test("体验模式切换与极客页直达自动同步，杜绝幽灵页面")
+    @MainActor
+    func experienceModeRoutingSynchronization() {
+        let vm = AppViewModel()
+        let originalMode = vm.preferences.experienceMode
+        defer { vm.setExperienceMode(originalMode) }
+
+        vm.setExperienceMode(.developer)
+        vm.selectedSection = .developerCaches
+        vm.setExperienceMode(.standard)
+        #expect(vm.selectedSection == .smartCare)
+        #expect(!vm.preferences.isDeveloperMode)
+
+        // 标准模式下经由外部入口直达极客专属页时，自动同步切回极客模式
+        vm.selectedSection = .developerCaches
+        #expect(vm.preferences.isDeveloperMode)
+    }
+}
+

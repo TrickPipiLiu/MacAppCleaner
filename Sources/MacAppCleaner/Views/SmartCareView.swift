@@ -5,10 +5,12 @@ import AppKit
 struct SmartCareView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var diskMonitor: DiskSpaceMonitor
+    @ObservedObject private var historyStore: CleanupHistoryStore
 
     init(viewModel: AppViewModel) {
         self.viewModel = viewModel
         self.diskMonitor = viewModel.diskMonitor
+        self.historyStore = viewModel.historyStore
     }
 
     var body: some View {
@@ -275,6 +277,29 @@ struct SmartCareView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(AppTheme.textSecondary)
                         .lineLimit(2)
+                }
+
+                if historyStore.totalHistoricalFreedBytes > 0 {
+                    Button {
+                        viewModel.selectedSection = .history
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AppTheme.sage)
+                            Text("累计安全释放 \(ByteFormatter.string(from: historyStore.totalHistoricalFreedBytes)) · 共 \(historyStore.totalHistoricalEntryCount) 项可回溯")
+                                .font(.system(size: 11, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.textSecondary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(AppTheme.textTertiary)
+                        }
+                        .padding(.top, 2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("查看历史清理审计记录与一键原位还原")
                 }
             }
 

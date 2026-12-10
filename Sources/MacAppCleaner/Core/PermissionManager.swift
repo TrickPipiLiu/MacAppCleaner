@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Darwin
 
 /// macOS TCC 完全磁盘访问权限检测与系统设置跳转辅助
 enum PermissionManager {
@@ -34,6 +35,34 @@ enum PermissionManager {
             "\(home)/Library/Application Support/com.apple.TCC/TCC.db"
         ] where fm.isReadableFile(atPath: tccPath) {
             return true
+        }
+        return false
+    }
+
+    /// 统计 ~/Library/Containers 中因 TCC 权限受限而无法读取的沙盒容器数量（仅用 access(R_OK) 轻量探测，不列举容器内部文件以防触发 App Data 弹窗）
+    static func countProtectedSandboxContainers(homeDir: String = NSHomeDirectory()) -> Int {
+        let fm = FileManager.default
+        let containersRoot = "\(homeDir)/Library/Containers"
+        guard let entries = try? fm.contentsOfDirectory(atPath: containersRoot) else {
+            return 0
+        }
+
+        var restrictedCount = 0
+        for name in entries where !name.hasPrefix(".") {
+            let containerPath = "\(containersRoot)/\(name)"
+            let dataLib = "\(containerPath)/Data/Library"
+            if isPermissionDeniedPath(containerPath) || isPermissionDeniedPath(dataLib) {
+                restrictedCount += 1
+            }
+        }
+        return restrictedCount
+    }
+
+    private static func isPermissionDeniedPath(_ path: String) -> Bool {
+        guard access(path, F_OK) == 0 else { return false }
+        if access(path, R_OK) != 0 {
+            let code = errno
+            return code == EPERM || code == EACCES
         }
         return false
     }
