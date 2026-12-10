@@ -3,7 +3,7 @@ import AppKit
 import CryptoKit
 import Darwin
 
-/// 轻量语义化版本解析与比对（支持 v1.5.0 / 1.5 / 1.5.0-beta.1 等常见 GitHub Tag 格式）
+/// 轻量语义化版本解析与比对（支持 v1.5.1 / 1.5 / 1.5.1-beta.1 等常见 GitHub Tag 格式）
 struct SemanticVersion: Comparable, Equatable {
     let major: Int
     let minor: Int
@@ -282,13 +282,13 @@ final class AppUpdateChecker: ObservableObject {
     var currentVersionString: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nilIfEmpty ?? "1.5.0"
+            .nilIfEmpty ?? "1.5.1"
     }
 
     var currentBuildString: String {
         (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nilIfEmpty ?? "8"
+            .nilIfEmpty ?? "9"
     }
 
     var formattedVersionLabel: String {
@@ -503,26 +503,46 @@ final class AppUpdateChecker: ObservableObject {
         }
     }
 
-    /// 应用内自更新专用：优先挑选通过 HTTPS + GitHub 域名白名单校验的 .zip 资产
+    /// 应用内自更新专用：优先挑选带版本号的扁平自更新包（如 MacAppCleaner-v1.5.1.zip），否则回退任意通过 HTTPS + GitHub 白名单校验的 .zip
     nonisolated static func pickAutoInstallZipURL(from assets: [GitHubReleaseAsset]?) -> URL? {
         guard let assets, !assets.isEmpty else { return nil }
-        for asset in assets where asset.name.lowercased().hasSuffix(".zip") {
-            if let url = URL(string: asset.browserDownloadURL), isAllowedDownloadURL(url) {
-                return url
+        let validZips: [(name: String, url: URL)] = assets.compactMap { asset in
+            guard asset.name.lowercased().hasSuffix(".zip"),
+                  let url = URL(string: asset.browserDownloadURL),
+                  isAllowedDownloadURL(url) else {
+                return nil
             }
+            return (asset.name, url)
         }
-        return nil
+        if let versioned = validZips.first(where: { $0.name.lowercased().contains("-v") }) {
+            return versioned.url
+        }
+        return validZips.first?.url
     }
 
-    /// 挑选与 .zip 对应的 .zip.sha256 校验文件资产（必须通过 HTTPS + GitHub 域名白名单校验）
-    nonisolated static func pickAutoInstallSHA256URL(from assets: [GitHubReleaseAsset]?) -> URL? {
+    /// 挑选与所选 .zip 精确对应的 .zip.sha256 校验文件资产（防止多 ZIP 资产时 SHA-256 错配）
+    nonisolated static func pickAutoInstallSHA256URL(
+        from assets: [GitHubReleaseAsset]?,
+        matchingZipURL: URL? = nil
+    ) -> URL? {
         guard let assets, !assets.isEmpty else { return nil }
-        for asset in assets where asset.name.lowercased().hasSuffix(".zip.sha256") {
-            if let url = URL(string: asset.browserDownloadURL), isAllowedDownloadURL(url) {
-                return url
+        let validChecksums: [(name: String, url: URL)] = assets.compactMap { asset in
+            guard asset.name.lowercased().hasSuffix(".zip.sha256"),
+                  let url = URL(string: asset.browserDownloadURL),
+                  isAllowedDownloadURL(url) else {
+                return nil
             }
+            return (asset.name, url)
         }
-        return nil
+
+        if let zipFileName = matchingZipURL?.lastPathComponent.lowercased(), !zipFileName.isEmpty {
+            let expectedName = "\(zipFileName).sha256"
+            if let exact = validChecksums.first(where: { $0.name.lowercased() == expectedName }) {
+                return exact.url
+            }
+            return nil
+        }
+        return validChecksums.first?.url
     }
 
     /// 解析标准 `shasum -a 256` 格式（`<64-hex>  filename` 或纯 `<64-hex>`）并规范化为小写
@@ -1260,7 +1280,7 @@ final class AppUpdateChecker: ObservableObject {
             let payload = try JSONDecoder().decode(GitHubReleasePayload.self, from: data)
             let outcome = evaluateRelease(currentVersion: currentVersion, payload: payload)
             let zipURL = pickAutoInstallZipURL(from: payload.assets)
-            let sha256URL = pickAutoInstallSHA256URL(from: payload.assets)
+            let sha256URL = pickAutoInstallSHA256URL(from: payload.assets, matchingZipURL: zipURL)
             return (outcome, zipURL, sha256URL)
         } catch {
             return (

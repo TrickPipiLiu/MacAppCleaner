@@ -517,9 +517,10 @@ struct Phase5UIUXUpgradeSuite {
         let assets = [
             GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.dmg", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/a.dmg"),
             GitHubReleaseAsset(name: "evil.zip", browserDownloadURL: "https://evil.example.com/evil.zip"),
-            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.zip", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/a.zip")
+            GitHubReleaseAsset(name: "MacAppCleaner.zip", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner.zip"),
+            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.zip", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner-v1.5.0.zip")
         ]
-        #expect(AppUpdateChecker.pickAutoInstallZipURL(from: assets)?.absoluteString == "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/a.zip")
+        #expect(AppUpdateChecker.pickAutoInstallZipURL(from: assets)?.absoluteString == "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner-v1.5.0.zip")
 
         // 3. 非提权与提权替换脚本校验（提权模式严禁直接以 root open，必须经由 launchctl asuser 切回原用户）
         let userScript = AppUpdateChecker.buildDetachedReplaceScript(
@@ -552,7 +553,7 @@ struct Phase5UIUXUpgradeSuite {
         #expect(!cleaned.contains("**"))
     }
 
-    @Test("AppUpdateChecker CryptoKit SHA-256 校验解析、流式计算、资产筛选与残留清理")
+    @Test("AppUpdateChecker CryptoKit SHA-256 校验解析、流式计算、多资产精确配对与残留清理")
     func updateCheckerSHA256AndStaleCleanup() throws {
         // 1. 解析 shasum -a 256 标准输出与非法输入拦截
         let validHex = "a3f5c8e90123456789abcdef0123456789abcdef0123456789abcdef01234567"
@@ -572,12 +573,17 @@ struct Phase5UIUXUpgradeSuite {
         let computed = try AppUpdateChecker.computeFileSHA256(at: sampleFile)
         #expect(computed == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
 
-        // 3. .zip.sha256 资产白名单筛选
+        // 3. 多 ZIP 资产时精确配对同名 .zip.sha256，防止错配
         let assets = [
             GitHubReleaseAsset(name: "evil.zip.sha256", browserDownloadURL: "https://evil.example.com/evil.zip.sha256"),
-            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.zip.sha256", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner-v1.5.0.zip.sha256")
+            GitHubReleaseAsset(name: "MacAppCleaner.zip", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.1/MacAppCleaner.zip"),
+            GitHubReleaseAsset(name: "MacAppCleaner.zip.sha256", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.1/MacAppCleaner.zip.sha256"),
+            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.1.zip", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.1/MacAppCleaner-v1.5.1.zip"),
+            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.1.zip.sha256", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.1/MacAppCleaner-v1.5.1.zip.sha256")
         ]
-        #expect(AppUpdateChecker.pickAutoInstallSHA256URL(from: assets)?.absoluteString == "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner-v1.5.0.zip.sha256")
+        let pickedZip = AppUpdateChecker.pickAutoInstallZipURL(from: assets)
+        #expect(pickedZip?.absoluteString == "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.1/MacAppCleaner-v1.5.1.zip")
+        #expect(AppUpdateChecker.pickAutoInstallSHA256URL(from: assets, matchingZipURL: pickedZip)?.absoluteString == "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.1/MacAppCleaner-v1.5.1.zip.sha256")
 
         // 4. 启动残留临时更新目录清理（仅清理前缀匹配目录，绝不误删其他目录）
         let staleDir = tempRoot.appendingPathComponent("\(AppUpdateChecker.tempDirectoryPrefix)stale-1", isDirectory: true)
