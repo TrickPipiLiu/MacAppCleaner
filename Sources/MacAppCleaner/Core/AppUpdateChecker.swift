@@ -3,7 +3,7 @@ import AppKit
 import CryptoKit
 import Darwin
 
-/// 轻量语义化版本解析与比对（支持 v1.4.0 / 1.4 / 1.4.0-beta.1 等常见 GitHub Tag 格式）
+/// 轻量语义化版本解析与比对（支持 v1.5.0 / 1.5 / 1.5.0-beta.1 等常见 GitHub Tag 格式）
 struct SemanticVersion: Comparable, Equatable {
     let major: Int
     let minor: Int
@@ -282,13 +282,13 @@ final class AppUpdateChecker: ObservableObject {
     var currentVersionString: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nilIfEmpty ?? "1.4.0"
+            .nilIfEmpty ?? "1.5.0"
     }
 
     var currentBuildString: String {
         (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nilIfEmpty ?? "7"
+            .nilIfEmpty ?? "8"
     }
 
     var formattedVersionLabel: String {
@@ -371,6 +371,54 @@ final class AppUpdateChecker: ObservableObject {
             return String(trimmed.dropFirst())
         }
         return trimmed
+    }
+
+    /// 在解压目录中安全定位 .app 本体：
+    /// 1. 优先匹配顶层直接解压出的非软链 `.app`（兼容 `build_app.sh --zip`）；
+    /// 2. 兼容 CI `build_dmg.sh` 产出的单层文件夹包裹结构（如 `MacAppCleaner/MacAppCleaner.app`）；
+    /// 3. 全程严禁跟随或接受任何符号链接（防软链逃逸伪造）。
+    nonisolated static func findStagedAppBundle(in extractDir: URL) -> URL? {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let topEntries = try? fm.contentsOfDirectory(
+            at: extractDir,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+
+        for entry in topEntries where entry.pathExtension.lowercased() == "app" {
+            if let values = try? entry.resourceValues(forKeys: Set(keys)),
+               values.isDirectory == true,
+               values.isSymbolicLink != true {
+                return entry
+            }
+        }
+
+        for dir in topEntries {
+            guard let dirValues = try? dir.resourceValues(forKeys: Set(keys)),
+                  dirValues.isDirectory == true,
+                  dirValues.isSymbolicLink != true,
+                  dir.pathExtension.lowercased() != "app",
+                  let nestedEntries = try? fm.contentsOfDirectory(
+                      at: dir,
+                      includingPropertiesForKeys: keys,
+                      options: [.skipsHiddenFiles]
+                  ) else {
+                continue
+            }
+
+            for entry in nestedEntries where entry.pathExtension.lowercased() == "app" {
+                if let values = try? entry.resourceValues(forKeys: Set(keys)),
+                   values.isDirectory == true,
+                   values.isSymbolicLink != true {
+                    return entry
+                }
+            }
+        }
+
+        return nil
     }
 
     /// 严格校验下载地址必须为 HTTPS 且位于 GitHub 官方资产域白名单内，阻断中间人或非官方跳链
@@ -1066,18 +1114,9 @@ final class AppUpdateChecker: ObservableObject {
             throw UpdateInstallError.extractionFailed(unzipResult.stderr.nilIfEmpty ?? "ditto 解压失败")
         }
 
-        // 2. 定位解压出的 .app 目录（严禁软链接伪造）
-        let contents = try FileManager.default.contentsOfDirectory(
-            at: extractDir,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        )
-        guard let stagedApp = contents.first(where: { $0.pathExtension.lowercased() == "app" }) else {
-            throw UpdateInstallError.invalidBundle("更新包中未找到 .app 应用本体")
-        }
-        let resourceValues = try stagedApp.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard resourceValues.isDirectory == true, resourceValues.isSymbolicLink != true else {
-            throw UpdateInstallError.invalidBundle("更新包中的 .app 结构异常")
+        // 2. 定位解压出的 .app 目录（兼容直接 .app 或 MacAppCleaner/MacAppCleaner.app 嵌套，严禁软链接伪造）
+        guard let stagedApp = findStagedAppBundle(in: extractDir) else {
+            throw UpdateInstallError.invalidBundle("更新包中未找到有效的 .app 应用本体")
         }
 
         // 3. 校验 Bundle Identifier 一致性，杜绝误替换成其他软件

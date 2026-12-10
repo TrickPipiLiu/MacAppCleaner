@@ -7,11 +7,11 @@
 
 **原生 Swift 打造的 macOS 一键安全体检、应用连根卸载、空间透视雷达、架构瘦身与开发者全栈清理工具**
 
-[简体中文](./README.md) · [English](./README.en.md) · [MIT License](./LICENSE)
+[简体中文](./README.md) · [English](./README.en.md) · [发布说明 (v1.5.0)](./docs/RELEASE_NOTES.md) · [MIT License](./LICENSE)
 
 - **运行平台**：macOS 14.0+（Universal 双架构：Apple Silicon `arm64` + Intel `x86_64`）
 - **技术架构**：纯 Apple 公开原生框架（`SwiftUI` + `AppKit` + `Quartz` + `Security` + `ServiceManagement` + `CryptoKit` + `UserNotifications`），零第三方依赖、零 `xcselect` 命令行工具弹窗依赖
-- **隐私与安全**：面向小白全方位防误伤设计、零联网遥测、零静默强杀进程、零 `rm -rf` 物理直删、支持单条/整批 **「一键放回原处」** 还原；扫描全程启用 Darwin `IOPOL_THROTTLE` 磁盘礼让与有界并发，不影响其他软件流畅运行
+- **隐私与安全**：面向小白全方位防误伤设计、零遥测零追踪、所有扫描与清理 100% 本地离线完成（仅应用内更新按需访问 GitHub Releases 官方白名单接口）、零静默强杀进程、零 `rm -rf` 物理直删、支持悬浮 Toast 与审计日志 **「一键撤销 / 放回原处」**；扫描全程启用 Darwin `IOPOL_THROTTLE` 磁盘礼让与有界并发
 
 ![MacAppCleaner 一键安全体检首页](docs/screenshots/smart-care.png)
 
@@ -36,7 +36,7 @@
 | ![应用连根卸载](docs/screenshots/uninstaller.png) | ![磁盘空间透视雷达](docs/screenshots/space-lens.png) |
 | **应用架构无损瘦身（原生剥离 + 原版备份）** | **日常系统与应用垃圾清理（零退登）** |
 | ![应用架构无损瘦身](docs/screenshots/universal-thinning.png) | ![日常系统与应用垃圾清理](docs/screenshots/system-junk.png) |
-| **macOS 实用急救工具箱（快照释放 + 六大修复）** | **双向安全边界自检中心（81 / 81 全绿）** |
+| **macOS 实用急救工具箱（快照释放 + 六大修复）** | **双向安全边界自检中心（83 项全量回归）** |
 | ![macOS 实用急救工具箱](docs/screenshots/system-toolbox.png) | ![双向安全边界自检中心](docs/screenshots/safety-audit.png) |
 
 <details>
@@ -66,12 +66,12 @@
 ### 1. 一键安全体检（Smart Care · 零风险首页总览）
 - 打开软件一键有界并发扫描全盘 5 大纯安全缓存域（日常应用与沙盒纯缓存、崩溃诊断日志、包管理离线缓存、AI 编辑器冗余旧版插件、已卸载软件无主纯缓存），支持随时 **「停止扫描」** 协作中止，**100% 物理隔离聊天记录、账号密码、个人文稿与下载安装包**，小白闭眼点也不会删错任何数据。
 
-### 2. 应用连根卸载（支持拖放 `.app` 卸载、来源标记与「重装保数据」模式）
-- **随处拖放卸载与原生右键菜单**：支持将 `/Applications`、`~/Downloads` 或桌面上的任意第三方 `.app` 直接拖入窗口或程序坞（Dock）图标即刻穿透分析残留；自动标注 **「App Store」** 与 **「外部安装」** 来源标签，列表行支持原生右键快速预览、复制路径/Bundle ID 与加入白名单。
-- **防丢未保存文档与聊天记录保护**：卸载运行中应用时仅发送温和退出信号，绝不静默强杀（若存在未保存文档会自动切至前台等待确认）；针对微信、飞书、钉钉、Navicat、Obsidian 等高敏本地数据软件内置显著提醒，提供 **「重装修复保数据」** 快捷策略。
+### 2. 应用连根卸载（支持拖放 `.app` 卸载、一键重置保数据与键盘导航）
+- **随处拖放卸载、原生右键与键盘 `↑/↓` 导航**：支持将 `/Applications`、`~/Downloads` 或桌面上的任意第三方 `.app` 直接拖入窗口或程序坞（Dock）图标即刻穿透分析残留；自动标注 **「App Store」** 与 **「外部安装」** 来源标签，列表支持原生右键菜单与 `↑/↓` 键盘快速切换。
+- **防丢未保存文档与「一键重置配置与缓存」**：卸载运行中应用时仅发送温和退出信号，绝不静默强杀；针对微信、飞书、钉钉、Navicat、Obsidian 等高敏本地数据软件内置显著提醒，提供 **「一键重置」** 与 **「重装修复保数据」** 策略（严禁勾选 `.app` 本体，自动保护 `Application Support` / `Containers` 用户数据）。
 
 ### 3. 纯原生通用二进制架构无损瘦身（Universal Binary Thinning）
-- 纯 Swift 原生解析 Mach-O Fat Header（零依赖 `/usr/bin/lipo`，未装 Xcode 开发工具的小白电脑开箱即用），安全剥离非本机芯片指令集切片；自动跳过 `_CodeSignature/CodeResources` 原始字节封签文件、App Store 签名应用及未安全退出的运行中应用，并强制通过 APFS 零拷贝在废纸篓留存原版备份，随时支持一键原子回滚。
+- 纯 Swift 原生解析 Mach-O Fat Header（零依赖 `/usr/bin/lipo`，未装 Xcode 开发工具的小白电脑开箱即用），安全剥离非本机芯片指令集切片；自动跳过 `_CodeSignature/CodeResources` 原始字节封签文件、App Store 签名应用及未安全退出的运行中应用，保留原属主并强制通过 APFS 零拷贝在废纸篓留存原版备份，随时支持一键原子回滚。
 
 ### 4. 磁盘空间透视雷达 + 大文件与 SHA-256 精确去重（含 QuickLook 预览）
 - **交互式圆环空间透视（Space Lens）**：基于内核级单遍 `fts_open` 极速测算层级占比并自动剔除 iCloud 云端虚高占位（`SF_DATALESS`）；未开启完全磁盘访问权限时提供 **免授权零弹窗模式**（自动跳过 19 处 TCC 隐私目录），配备中文目录解读、个人文件夹防整删安全锁、原生 QuickLook 快速预览与右键菜单。
@@ -84,13 +84,17 @@
 ### 6. 实用急救工具箱 + Time Machine 本地隐形快照释放
 - 一键巡检并安全释放 macOS 启动盘上的 `com.apple.TimeMachine.*.local` 临时快照（治好“删了几十 GB 文件但可用空间不涨”的痛点，不影响外接备份盘）；内置 **刷新 DNS 缓存**、**修复右键「打开方式」重复与幽灵图标**、**重置访达缩略图缓存**、**清理用户字体乱码缓存**、**温和重启 Finder/Dock** 与 **清空敏感剪贴板** 六大零删文件急救工具。
 
-### 7. 菜单栏实时磁盘 + 内存压力 + CPU 负载三合一速控中心
-- 右上角菜单栏可按需组合显示 **APFS 可用容量**（含 6 小时防骚扰低空间预警）、**物理内存占用 %** 与 **Darwin CPU 实时负载 %**，设置页内置所见即所得状态栏预览胶囊与丝滑自适应窗口高度动画。
-- 弹窗内支持 **内存 / CPU 双览切换**，自动聚合多进程前台应用（如 Chrome / Cursor 及其全部 Helper 子进程）真实物理内存与 CPU 足迹，所有退出与缓存释放操作均采用显式二次确认（仅发温和退出信号、绝不强杀）；后台隐藏时自动降频或停表，兼顾实时性与极低功耗。
+### 7. 同源品牌菜单栏三合一速控中心（磁盘 + 内存压力 + CPU 负载）
+- 菜单栏采用与主应用图标高度一致的 **18×18pt 同源矢量模板盾牌图标**，可按需组合显示 **APFS 可用容量**（含 6 小时防骚扰低空间预警）、**物理内存占用 %** 与 **Darwin CPU 实时负载 %**，设置页内置所见即所得状态栏预览胶囊与丝滑自适应窗口高度动画。
+- 弹窗内支持 **内存 / CPU 双览切换** 与 **压力感知自动折叠**（正常负载一行收起，高负载自动展开），自动聚合多进程前台应用（如 Chrome / Cursor 及其全部 Helper 子进程）真实物理内存与 CPU 足迹，所有退出与缓存释放操作均采用显式二次确认（仅发温和退出信号、绝不强杀）。
 
-### 8. 7 组聚合侧边栏 + 永久忽略白名单 + 一键放回原处 + 81 项安全自检
-- 13 大核心功能收敛为 **7 组手风琴侧边栏**，配合文件图标 `NSCache` 缓存池与底部状态横幅自动收起（悬停暂停），120Hz 滚动与交互流畅跟手。
-- 支持将不想清理的应用、缓存或孤儿存档加入 **永久忽略白名单**；所有清理记录均支持在「清理审计日志」中单条或整批 **「放回原处」**（含防覆盖同名新文件保护）；内置 **81 项双向防越界自动化回归自检**。
+### 8. 纯原生自动检查更新 + 后台预下载秒级重启 + 同证书免重授权限
+- **零第三方依赖秒级更新**：启动后 8 秒自动检查、每 2 小时静默巡检 GitHub Releases；发现新版本后后台静默预下载并暂存，点击 **「立即重启更新」** 在 1 秒内完成原子替换与重启（支持「跳过此版本」与清理任务互斥保护）。
+- **多层安全校验与免重授隐私权限**：强制 `CryptoKit` 流式 **SHA-256** 完整性校验 + GitHub 官方 HTTPS 白名单 + 替换前二次 `codesign` 复核 + 防官方证书降级拦截；若使用本机自签名证书（如 `MacAppCleaner Local`）或 `Apple Development` / `Developer ID` 证书签名，应用内重启更新会自动对齐身份并**永久保留 macOS 隐私权限**，无需每次更新后重新授权。
+
+### 9. 渐进式披露双模式 + 悬浮一键撤销 Toast + 全量安全回归自检
+- 侧边栏底部支持 **「标准模式」** 与 **「极客与开发模式」** 一键切换，13 大功能收敛为 **7 组手风琴侧边栏**；清理完成后悬浮状态 Toast 支持 **「一键撤销」** 闭环（悬停暂停自动消失），配合永久忽略白名单与审计日志原位还原。
+- 内置 **83 项 Debug 全量安全与动态夹具自检 + 58 项 Release 离线自检 + 22 项 Swift Testing 单元测试**。
 
 ## 快捷键速查
 
@@ -102,20 +106,25 @@
 | `⌘1` ~ `⌘8` | 快速切换左侧八大空间深度清理核心模块 |
 | `⌘T` | 打开「实用急救工具箱」（释放本地快照与系统修复） |
 | `⌘9` / `⌘0` | 打开「安全边界与忽略白名单」/「清理审计日志」 |
+| `↑` / `↓` | 在「应用连根卸载」列表中快速切换相邻应用 |
 | `Esc` 或 `⌘[` | 在「磁盘空间透视」子目录中快速返回上一级目录 |
 
 ## 安全设计
 
-1. **100% 废纸篓可逆机制与一键原位恢复**：全项目零 `rm -rf` 物理抹除调用。所有清理项均移入系统废纸篓并记录完整原路径，支持在「清理审计日志」一键放回原处；提权批量移入与还原采用逐条隔离执行，单条异常绝不短路影响其余条目。
+1. **100% 废纸篓可逆机制与一键原位恢复**：全项目零 `rm -rf` 物理抹除调用。所有清理项均移入系统废纸篓并记录完整原路径，支持悬浮 Toast「一键撤销」或在「清理审计日志」放回原处；还原目标严格校验白名单与软链逃逸，提权载荷采用 Base64 封装阻断注入。
 2. **双向白名单 + 黑名单双层铁闸（`SafetyGuard`）**：任何待清理路径必须同时满足「命中受控清理目录正向白名单」且「未触碰 SIP 系统区、个人文稿 `~/Documents`、桌面文档、密码保险箱、钥匙串、SSH 密钥、iCloud 云盘、容器虚拟磁盘及 AI 密钥黑名单」。
-3. **绝不静默强杀与反干扰磁盘礼让**：卸载/瘦身前仅发送温和退出信号保护未保存文档；所有重型扫描默认开启 Darwin `IOPOL_THROTTLE` 磁盘礼让与有界并发，后台静默驻留零定时遍历废纸篓，不拖慢 IDE、浏览器与系统整体流畅度。
-4. **零网络请求**：不包含任何统计 SDK、崩溃上报或联网更新逻辑，所有扫描与清理 100% 在本地离线完成。
+3. **绝不静默强杀与反干扰磁盘礼让**：卸载/瘦身前仅发送温和退出信号保护未保存文档；所有重型扫描默认开启 Darwin `IOPOL_THROTTLE` 磁盘礼让与有界并发，后台静默驻留零定时遍历废纸篓。
+4. **隐私透明**：零统计 SDK、零遥测、零崩溃上报；所有磁盘扫描与清理 100% 本地离线完成，唯一联网行为为可随时关闭的 GitHub Releases 更新检查与官方白名单安装包下载（强制 HTTPS + SHA-256 + 代码签名校验）。
 
-## 命令行自检
+## 命令行自检与单元测试
 
-无需打开界面即可跑完整的 81 项安全边界与性能回归套件，适合接入 CI 或发布前校验：
+无需打开界面即可运行完整安全边界自检与 Swift Testing 单元测试：
 
 ```bash
+# 运行全部 22 项 Swift Testing 单元测试（含 83 项 Debug 全量安全自检）
+swift test
+
+# 运行 Release 产物自带的 58 项离线安全边界自检
 ./dist/MacAppCleaner.app/Contents/MacOS/MacAppCleaner --self-test
 ```
 
@@ -124,21 +133,24 @@
 环境要求：**macOS 14.0+**，已安装 Xcode 或 **Xcode Command Line Tools**（`xcode-select --install`）。
 
 ```bash
-# 1. 编译 Release 二进制、执行全部 81 项安全边界自检并生成 dist/MacAppCleaner.app
+# 1. 编译 Release 双架构通用版、执行安全自检并自动探测稳定签名证书，生成 dist/MacAppCleaner.app
 ./scripts/build_app.sh
 
-# 2. 一键生成带小白图文指南 PDF 的 dist/MacAppCleaner.dmg 与免拦解压版 dist/MacAppCleaner.zip
+# 1b. 若需同时产出供应用内自更新使用的 .zip 与 .zip.sha256：
+./scripts/build_app.sh --zip
+
+# 2. 一键生成带小白图文指南 PDF 的 dist/MacAppCleaner.dmg 与免拦解压版 dist/MacAppCleaner.zip（含 .sha256）
 ./scripts/build_dmg.sh --skip-build --open
 ```
 
-> **支持开发者证书正式公证（彻底消除首次打开弹窗）**：若你拥有 Apple Developer Program 账号（无需上架 App Store），在打包前设置 `APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_TEAM_ID`、`APPLE_APP_SPECIFIC_PASSWORD` 环境变量，`build_app.sh` 与 `build_dmg.sh` 将自动启用 Hardened Runtime 正式签名、提交 `notarytool` 公证并将离线票据钉入 DMG。
+> **多级稳定证书自动探测（更新免重授隐私权限）**：`build_app.sh` 按 `APPLE_SIGNING_IDENTITY` 环境变量 → `Developer ID Application:` → `Apple Development:`（免费 Apple ID 登录 Xcode 即可签发）→ 本机自签名 `"MacAppCleaner Local"` → Ad-hoc `-` 自动选择签名证书。命中任意稳定证书后，后续构建或应用内重启更新均永久保留「完全磁盘访问」等系统权限。
 
 ### GitHub Actions 自动发版
 
-推送 `v*` 形式标签即可由 CI 自动编译、跑通 81 项安全自检、内置《首次打不开请点我（图文指南）.pdf》并上传 `MacAppCleaner.zip` 与 `MacAppCleaner.dmg` 到 GitHub Release：
+推送与 `Resources/Info.plist` 版本号一致的 `v*` 标签即可由 CI 自动运行 `swift test`、双架构编译与自检、打包并发布到 GitHub Release：
 
 ```bash
-git tag v1.4.0
+git tag v1.5.0
 git push origin main --tags
 ```
 
@@ -147,21 +159,24 @@ git push origin main --tags
 ```text
 MacAppCleaner/
 ├── Package.swift                  # SwiftPM 包定义（零外部依赖，纯系统原生框架）
-├── docs/screenshots/              # README 界面预览截图（不打入 .app 包体）
+├── docs/
+│   ├── RELEASE_NOTES.md           # GitHub Releases 新版本说明与小白安装指南
+│   └── screenshots/               # README 界面预览截图（不打入 .app 包体）
 ├── Resources/
 │   └── Info.plist                 # 应用元数据、版本号与 Dock 拖放 .app 声明
 ├── Sources/MacAppCleaner/
 │   ├── MacAppCleanerApp.swift     # 应用生命周期、84pt 窗口事件引擎、菜单栏与全局快捷键
-│   ├── Core/                      # 安全守卫、POSIX fts、I/O 礼让调度、QuickLook、图标缓存、CPU/内存/磁盘监控与 81 项自检套件
+│   ├── Core/                      # 安全守卫、POSIX fts、I/O 礼让、进程归属、自动更新引擎与自检套件
 │   ├── Models/                    # 数据模型与多维排序规则
-│   ├── ViewModels/                # 主协调器 AppViewModel 与独立领域 Store（SpaceLensStore / DevCleanerStore / SystemToolboxStore）
-│   └── Views/                     # Nordic Slate & Royal Indigo 设计系统、7 组聚合侧边栏、菜单栏与开发者专清子模块视图
+│   ├── ViewModels/                # 主协调器 AppViewModel 与独立领域 Store
+│   └── Views/                     # Nordic Slate & Royal Indigo 设计系统、双模式侧边栏、菜单栏与各清理视图
+├── Tests/MacAppCleanerTests/      # Swift Testing 自动化单元测试套件（22 项）
 ├── scripts/
 │   ├── generate_icon.swift        # 基于 CoreGraphics / ImageIO 动态绘制生成 AppIcon.icns
 │   ├── generate_dmg_assets.swift  # 动态绘制 DMG Retina 引导背景与矢量《首次打不开请点我.pdf》
-│   ├── build_app.sh               # Release 编译 + 81 项安全自检 + 原子组装签名 .app
+│   ├── build_app.sh               # Release 双架构编译 + 多级证书探测 + 安全自检 + --zip/.sha256
 │   └── build_dmg.sh               # 一键生成带图文指南的 .dmg 镜像与免拦解压版 .zip
-└── .github/workflows/ci.yml       # 构建 + 81 项自检 CI，打 tag 时自动发布小白友好版 Release
+└── .github/workflows/ci.yml       # swift test + 双架构构建自检 CI，打 tag 自动发布 Release
 ```
 
 ## 常见问题
@@ -172,19 +187,22 @@ MacAppCleaner/
 **Q：为什么某些应用的残留扫不出来？**
 `~/Library/Containers`、`Group Containers` 等目录受 TCC 保护，需授予「完全磁盘访问权限」；授权后重新扫描即可。
 
-**Q：清理后后悔了怎么还原？**
-所有被清理项都安全移入系统废纸篓。打开左侧 **「清理审计日志」**，点击任意单条或整批记录右侧的 **「放回原处」** 即可一键自动归位（若原处已产生同名新文件会自动跳过防覆盖）。
+**Q：如何做到后续更新免重复授予隐私权限？**
+如果你在本地构建，只需在「钥匙串访问」创建名为 `MacAppCleaner Local` 的自签名代码签名证书（或登录 Xcode 签发免费 `Apple Development` 证书）并运行一次 `./scripts/build_app.sh` 覆盖安装，之后无论是本地重装还是应用内一键重启更新，系统都会永久记住你的授权。
 
-**Q：应用会联网吗？**
-不会。代码中没有任何网络请求、统计 SDK、崩溃上报或自动更新逻辑。
+**Q：清理后后悔了怎么还原？**
+所有被清理项都安全移入系统废纸篓。你可以直接在清理完成的悬浮提示条点击 **「一键撤销」**，或打开左侧 **「清理审计日志」** 点击任意单条/整批记录右侧的 **「放回原处」**。
+
+**Q：应用会上传我的隐私数据吗？**
+绝对不会。零统计 SDK、零遥测、零崩溃上报；所有扫描与清理 100% 在本地离线完成。仅在开启「自动检查并预下载新版本」或手动点击「检查更新」时，向 GitHub Releases 官方接口查询最新版本号并下载校验过的安装包，且可在菜单栏设置中随时关闭。
 
 ## 参与贡献
 
 欢迎提交 Issue 与 Pull Request：
 
 1. Fork 并创建特性分支（`git checkout -b feature/your-feature`）。
-2. 保证 `./scripts/build_app.sh` 通过（其中包含 81 项安全边界自检）。
-3. 若改动了扫描或清理逻辑，请在 `SelfTestRunner` 自检套件中补充对应回归用例。
+2. 保证 `swift test` 与 `./scripts/build_app.sh` 全部通过。
+3. 若改动了扫描、清理或更新逻辑，请在 `SelfTestRunner` 或 `Tests/MacAppCleanerTests` 中补充对应回归用例。
 
 ## 开源协议
 

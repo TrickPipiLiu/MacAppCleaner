@@ -589,4 +589,31 @@ struct Phase5UIUXUpgradeSuite {
         #expect(!FileManager.default.fileExists(atPath: staleDir.path))
         #expect(FileManager.default.fileExists(atPath: unrelatedDir.path))
     }
+
+    @Test("AppUpdateChecker 解压目录 .app 定位兼容直接结构与 CI 单层包裹结构，并拦截恶意软链")
+    func updateCheckerFindStagedAppBundleStructures() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("MacAppCleaner-Test-Stage-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        // 1. 顶层直接 .app 结构（build_app.sh --zip）
+        let flatDir = root.appendingPathComponent("flat", isDirectory: true)
+        let flatApp = flatDir.appendingPathComponent("MacAppCleaner.app", isDirectory: true)
+        try fm.createDirectory(at: flatApp, withIntermediateDirectories: true)
+        #expect(AppUpdateChecker.findStagedAppBundle(in: flatDir)?.standardizedFileURL == flatApp.standardizedFileURL)
+
+        // 2. 单层文件夹包裹结构（CI build_dmg.sh 产出的 MacAppCleaner/MacAppCleaner.app）
+        let nestedDir = root.appendingPathComponent("nested", isDirectory: true)
+        let nestedApp = nestedDir.appendingPathComponent("MacAppCleaner/MacAppCleaner.app", isDirectory: true)
+        try fm.createDirectory(at: nestedApp, withIntermediateDirectories: true)
+        #expect(AppUpdateChecker.findStagedAppBundle(in: nestedDir)?.standardizedFileURL == nestedApp.standardizedFileURL)
+
+        // 3. 恶意软链 .app 必须被拒绝
+        let symlinkDir = root.appendingPathComponent("symlink", isDirectory: true)
+        try fm.createDirectory(at: symlinkDir, withIntermediateDirectories: true)
+        let fakeAppLink = symlinkDir.appendingPathComponent("Fake.app")
+        try fm.createSymbolicLink(at: fakeAppLink, withDestinationURL: flatApp)
+        #expect(AppUpdateChecker.findStagedAppBundle(in: symlinkDir) == nil)
+    }
 }

@@ -7,11 +7,11 @@
 
 **Native Swift macOS One-Click Smart Care, Deep App Uninstaller, Space Lens Radar, Universal Binary Thinner & Developer Cleaner**
 
-[简体中文](./README.md) · [English](./README.en.md) · [MIT License](./LICENSE)
+[简体中文](./README.md) · [English](./README.en.md) · [Release Notes (v1.5.0)](./docs/RELEASE_NOTES.md) · [MIT License](./LICENSE)
 
 - **Platform**: macOS 14.0+ (**Universal Binary: Apple Silicon `arm64` + Intel `x86_64`**)
 - **Stack**: 100% native public Apple frameworks (`SwiftUI`, `AppKit`, `Quartz`, `Security`, `ServiceManagement`, `CryptoKit`, `UserNotifications`), zero third-party dependencies and zero `xcselect` developer-tools popups
-- **Safety & Privacy**: Novice-proof anti-misoperation design, zero network/telemetry calls, zero silent force-kills, zero `rm -rf` destructive calls, 100% Trash-backed cleanup with one-click **Put Back** restoration, plus Darwin `IOPOL_THROTTLE` disk I/O yielding so scans never slow down other running apps
+- **Safety & Privacy**: Novice-proof anti-misoperation design, zero telemetry, 100% offline scanning and cleaning (network access is strictly limited to optional GitHub Releases update checks over HTTPS), zero silent force-kills, zero `rm -rf` destructive calls, 100% Trash-backed cleanup with one-click **Undo / Put Back** restoration, plus Darwin `IOPOL_THROTTLE` disk I/O yielding
 
 ![MacAppCleaner One-Click Smart Care](docs/screenshots/smart-care.png)
 
@@ -36,7 +36,7 @@
 | ![Deep App Uninstaller](docs/screenshots/uninstaller.png) | ![Space Lens Radar](docs/screenshots/space-lens.png) |
 | **Universal Binary Thinner (Zero-lipo & APFS Backup)** | **Daily System & App Junk Cleaner** |
 | ![Universal Binary Thinner](docs/screenshots/universal-thinning.png) | ![Daily System Junk Cleaner](docs/screenshots/system-junk.png) |
-| **macOS First-Aid Toolbox & Snapshot Thinner** | **Bidirectional Safety Audit Center (81 / 81)** |
+| **macOS First-Aid Toolbox & Snapshot Thinner** | **Bidirectional Safety Audit Center (83 Checks)** |
 | ![macOS First-Aid Toolbox](docs/screenshots/system-toolbox.png) | ![Safety Audit Center](docs/screenshots/safety-audit.png) |
 
 <details>
@@ -60,17 +60,20 @@ xattr -cr /Applications/MacAppCleaner.app && open /Applications/MacAppCleaner.ap
 ## Key Features
 
 - **One-Click Smart Care (100% Pure-Cache Home Overview)**: Scans 5 zero-risk cache domains with bounded concurrency, Darwin disk I/O throttling (`IOPOL_THROTTLE`), and cooperative cancellation, strictly isolating chat histories, credentials, documents, and installers.
-- **Deep App Uninstaller (Drag & Drop `.app`, Source Badges & Reinstall Keep-Data Mode)**:
-  - Drag any third-party `.app` (from `/Applications`, `~/Downloads`, or `~/Desktop`) onto the window or Dock icon to inspect associated leftovers instantly, with native right-click context menus (QuickLook, Reveal in Finder, Copy Path / Bundle ID, Ignore).
-  - Labels **App Store** vs. **External** install sources, gently requests running apps to quit without silent force-killing unsaved documents, and offers a **Reinstall Keep-Data** preset protecting local chat histories and databases.
-- **Pure-Swift Universal Binary Thinner**: Strips redundant architecture slices using a native Mach-O Fat parser/slicer (zero dependency on `/usr/bin/lipo`), skips `_CodeSignature/CodeResources` sealed files, shields Mac App Store and active running apps, and enforces APFS copy-on-write backups in Trash for instant rollback.
+- **Deep App Uninstaller (Drag & Drop `.app`, One-Click Reset & Keyboard Navigation)**:
+  - Drag any third-party `.app` onto the window or Dock icon to inspect associated leftovers instantly, with native right-click context menus and `↑/↓` keyboard navigation.
+  - Labels **App Store** vs. **External** install sources, gently requests running apps to quit without silent force-killing unsaved documents, and offers **One-Click Reset** and **Reinstall Keep-Data** presets that never select the `.app` bundle or user data directories (`Application Support` / `Containers`).
+- **Pure-Swift Universal Binary Thinner**: Strips redundant architecture slices using a native Mach-O Fat parser/slicer (zero dependency on `/usr/bin/lipo`), skips `_CodeSignature/CodeResources` sealed files, preserves original file ownership, shields Mac App Store and active running apps, and enforces APFS copy-on-write backups in Trash for atomic rollback.
 - **Interactive Space Lens Radar & SHA-256 Duplicate Finder (with Native QuickLook)**:
   - Single-pass POSIX `fts_open` donut radar excluding dataless iCloud placeholders (`SF_DATALESS`), featuring a zero-TCC-popup mode when Full Disk Access is not yet granted, plain-language directory guidance, personal-folder deletion locks, native QuickLook preview, and context menus.
   - 3-stage `Exact Size → Head/Tail Sample → Full Streaming SHA-256` duplicate detector that skips undownloaded iCloud placeholders, `.utm`/`.pvm` VM bundles, and `.photoslibrary`/`.git` packages, blocks `.kdbx`/`.keychain-db` vaults, supports cooperative cancellation & QuickLook preview, and locks at least one original per group.
 - **4-in-1 Developer & AI Model Cleaner**: Covers JetBrains legacy versions (locking the highest installed version), `SwiftPM`/`CocoaPods`/`Homebrew`/`npm`/`NuGet` caches, 30-day stale project build artifacts (`node_modules`, `.NET bin/obj`, `Swift .build`), `CoreSimulator` & volume-safe Docker pruning, plus `Cursor`/`VS Code`/`Windsurf`/`Trae` old extension deduplication and `Ollama` (reference-counted shared blob protection) / `HuggingFace` / `LM Studio` model inspection.
-- **macOS First-Aid Toolbox & Time Machine Local Snapshot Thinner**: Inspects and reclaims `com.apple.TimeMachine.*.local` APFS snapshots (`tmutil`) without touching external backups, alongside 6 zero-file-deletion repair tools (Flush DNS, Rebuild LaunchServices Open-With menu, Reset QuickLook thumbnails, Clear user font cache, Gentle restart Finder/Dock, Scrub clipboard).
-- **Menu Bar Disk + Memory + CPU Control Center**: Customizable menu bar indicators for APFS free space (with 6-hour deduplicated low-space alerts), Mach VM memory pressure, and Darwin CPU load with live settings preview and silky auto-sizing popover height. Features dual Memory/CPU cards with multi-process aggregated Top 3 consumers, explicit confirmation before any gentle quit or cache purge, and adaptive polling that stops timers completely when hidden.
-- **7-Group Accordion Sidebar, Ignore Allowlist, Put Back & 81 Safety Checks**: Consolidates all 13 modules into a 7-group collapsible sidebar backed by `NSCache` icon caching and auto-dismissing status toasts; permanently exclude items via the Ignore Allowlist, restore any batch via Put Back, and verify all **81 bidirectional safety checks** in-app or via CLI.
+- **macOS First-Aid Toolbox & Time Machine Local Snapshot Thinner**: Inspects and reclaims `com.apple.TimeMachine.*.local` APFS snapshots (`tmutil`) without touching external backups, alongside 6 zero-file-deletion repair tools.
+- **Unified-Brand Menu Bar Disk + Memory + CPU Control Center**: Features an 18×18pt template shield icon matching the main app icon, customizable APFS free space / Mach VM memory / Darwin CPU indicators, pressure-aware auto-folding Top 3 process lists (with multi-process helper aggregation via `ProcessAttributionHelper`), and explicit confirmation before any gentle quit or cache purge.
+- **Pure-Swift Auto-Updater with Background Pre-Download & Instant Restart**:
+  - Checks GitHub Releases 8 seconds after launch and every 2 hours; silently pre-downloads, verifies `CryptoKit` SHA-256 checksums, validates Bundle ID & `codesign` (blocking official-certificate downgrades), and stages the update for < 1s restart.
+  - Preserves macOS TCC privacy permissions across updates when signed with a persistent certificate (`Developer ID`, free Xcode `Apple Development`, or local self-signed `MacAppCleaner Local`), and uses `launchctl asuser` when replacing `/Applications` with elevated privileges.
+- **Progressive Disclosure Modes, Floating Undo Toast & Full Regression Coverage**: Switch between **Standard** and **Developer** modes in the sidebar; undo cleanups directly from the floating toast or Cleanup History; verified by **83 Debug self-tests + 58 Release self-tests + 22 Swift Testing unit tests**.
 
 ## Keyboard Shortcuts
 
@@ -82,20 +85,23 @@ xattr -cr /Applications/MacAppCleaner.app && open /Applications/MacAppCleaner.ap
 | `⌘1` – `⌘8` | Switch between the 8 core space-cleaning modules |
 | `⌘T` | Open the macOS First-Aid Toolbox |
 | `⌘9` / `⌘0` | Open Safety Audit & Ignore List / Cleanup History |
+| `↑` / `↓` | Navigate adjacent apps in the App Uninstaller list |
 | `Esc` or `⌘[` | Step up to parent folder in Space Lens |
 
 ## Safety Design
 
-1. **100% Trash-backed & reversible**: Zero `rm -rf` calls on user/system targets. Every cleaned item moves to Trash with full original/trashed path tracking and one-click Put Back restoration (with overwrite protection and per-item isolated privileged batching).
+1. **100% Trash-backed & reversible**: Zero `rm -rf` calls on user/system targets. Every cleaned item moves to Trash with full original/trashed path tracking, floating toast **Undo**, and Cleanup History **Put Back** (with restore path allowlist, symlink escape checks, and Base64-encoded privileged payloads).
 2. **Bidirectional Allowlist + Blocklist (`SafetyGuard`)**: Every candidate path must match the positive cleanup allowlist and pass the blocklist protecting SIP system paths, `~/Documents`, Desktop files, password vaults, keychains, SSH keys, iCloud Drive, container VM disks, and AI tokens.
-3. **Zero silent force-kills & system-friendly I/O**: Running apps are asked to quit gently to protect unsaved documents; heavy scanners run with Darwin `IOPOL_THROTTLE` disk yielding and bounded worker pools so foreground apps stay responsive.
-4. **Zero network requests**: All scanning and cleanup operations run 100% offline.
+3. **Zero silent force-kills & system-friendly I/O**: Running apps are asked to quit gently to protect unsaved documents; heavy scanners run with Darwin `IOPOL_THROTTLE` disk yielding and bounded worker pools.
+4. **Transparent Privacy**: Zero telemetry or analytics SDKs. All scanning and cleanup operations run 100% offline; optional update checks exclusively query GitHub Releases over HTTPS with SHA-256 and code-signature verification.
 
-## Command-Line Self-Test
-
-Run all 81 safety boundary and fixture regression checks headlessly:
+## Command-Line Self-Test & Unit Tests
 
 ```bash
+# Run all 22 Swift Testing unit tests (including 83 Debug safety & fixture self-tests)
+swift test
+
+# Run all 58 offline Release safety boundary self-tests
 ./dist/MacAppCleaner.app/Contents/MacOS/MacAppCleaner --self-test
 ```
 
@@ -104,8 +110,11 @@ Run all 81 safety boundary and fixture regression checks headlessly:
 Requires **macOS 14.0+** with Xcode or Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
-# 1. Build Universal (arm64 + x86_64) Release .app and run all 81 safety checks
+# 1. Build Universal (arm64 + x86_64) Release .app with automatic stable-certificate detection
 ./scripts/build_app.sh
+
+# 1b. Also output versioned .zip + .zip.sha256 for in-app updates:
+./scripts/build_app.sh --zip
 
 # 2. Package custom-icon DMG, clean --norsrc ZIP, and .sha256 checksums
 ./scripts/build_dmg.sh --skip-build --open
@@ -116,7 +125,7 @@ Requires **macOS 14.0+** with Xcode or Xcode Command Line Tools (`xcode-select -
 Push a `v*` tag matching `CFBundleShortVersionString` in `Resources/Info.plist`:
 
 ```bash
-git tag v1.4.0
+git tag v1.5.0
 git push origin main --tags
 ```
 
@@ -125,21 +134,24 @@ git push origin main --tags
 ```text
 MacAppCleaner/
 ├── Package.swift                  # SwiftPM manifest (zero external dependencies)
-├── docs/screenshots/              # README UI screenshots (excluded from .app bundle)
+├── docs/
+│   ├── RELEASE_NOTES.md           # GitHub Releases changelog & novice install guide
+│   └── screenshots/               # README UI screenshots (excluded from .app bundle)
 ├── Resources/
 │   └── Info.plist                 # App metadata, version, and Dock .app drop declaration
 ├── Sources/MacAppCleaner/
 │   ├── MacAppCleanerApp.swift     # App lifecycle, 84pt window chrome engine, menu bar & shortcuts
-│   ├── Core/                      # SafetyGuard, POSIX fts, I/O throttle, QuickLook, FileIconCache, CPU/Memory/Disk monitors & 81-check audit suite
+│   ├── Core/                      # SafetyGuard, POSIX fts, I/O throttle, ProcessAttribution, AppUpdateChecker & audit suite
 │   ├── Models/                    # Data models and multi-dimensional sort rules
-│   ├── ViewModels/                # AppViewModel coordinator + domain stores (SpaceLensStore / DevCleanerStore / SystemToolboxStore)
-│   └── Views/                     # Nordic Slate & Royal Indigo design system, 7-group accordion sidebar, MenuBar & DevCleaner subviews
+│   ├── ViewModels/                # AppViewModel coordinator + domain stores
+│   └── Views/                     # Nordic Slate & Royal Indigo design system, dual-mode sidebar, MenuBar & views
+├── Tests/MacAppCleanerTests/      # Swift Testing automated unit test suite (22 tests)
 ├── scripts/
 │   ├── generate_icon.swift        # CoreGraphics / ImageIO AppIcon.icns generator
 │   ├── generate_dmg_assets.swift  # Retina DMG background & novice PDF guide generator
-│   ├── build_app.sh               # Universal Release build + 81 safety checks + signed .app
+│   ├── build_app.sh               # Universal Release build + multi-tier cert detection + self-test + --zip/.sha256
 │   └── build_dmg.sh               # Unified DMG + clean ZIP + SHA-256 builder (local & CI)
-└── .github/workflows/ci.yml       # Universal build, tag-version gate, and Release publisher
+└── .github/workflows/ci.yml       # swift test + Universal build, tag-version gate, and Release publisher
 ```
 
 ## FAQ
@@ -147,17 +159,20 @@ MacAppCleaner/
 **Q: Why are some app leftovers missing from scan results?**
 `~/Library/Containers` and `Group Containers` are TCC-protected and require Full Disk Access.
 
-**Q: How do I undo a cleanup?**
-Open **Cleanup Audit Log** in the sidebar and click **Put Back** on any single item or entire batch.
+**Q: How do I keep macOS privacy permissions across updates?**
+Sign local builds with a persistent certificate (`Developer ID`, free Xcode `Apple Development`, or a local self-signed `MacAppCleaner Local` certificate in Keychain Access). `build_app.sh` and the in-app updater automatically detect and align with your signing identity so TCC permissions stay intact.
 
-**Q: Does the app access the network?**
-No. There is zero networking, telemetry, or auto-update code.
+**Q: How do I undo a cleanup?**
+Click **Undo** directly on the floating status toast or open **Cleanup Audit Log** in the sidebar and click **Put Back** on any single item or entire batch.
+
+**Q: Does the app send any telemetry?**
+No. There are zero analytics or crash-reporting SDKs. All scans and cleanups run 100% offline; optional update checks only contact GitHub Releases over HTTPS and can be turned off in Menu Bar settings.
 
 ## Contributing
 
 1. Fork and create a feature branch (`git checkout -b feature/your-feature`).
-2. Ensure `./scripts/build_app.sh` passes all 81 safety boundary checks.
-3. Add regression coverage in `SelfTestRunner` when modifying scanning or cleanup rules.
+2. Ensure `swift test` and `./scripts/build_app.sh` pass cleanly.
+3. Add regression coverage in `SelfTestRunner` or `Tests/MacAppCleanerTests` when modifying scanning, cleanup, or update logic.
 
 ## License
 
