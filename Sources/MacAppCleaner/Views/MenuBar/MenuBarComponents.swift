@@ -96,6 +96,106 @@ struct MenuBarOverallHealth: Equatable {
     }
 }
 
+/// 与 AppIcon.icns 完全同源的菜单栏 18×18pt 单色模板图标渲染器（圆角方盾 + 中心四角星，自动适配深浅色菜单栏）
+enum BrandMenuBarIconStyle: Hashable {
+    case active
+    case paused
+    case alert
+}
+
+enum BrandMenuBarIconFactory {
+    private static let lock = NSLock()
+    private static var cache: [BrandMenuBarIconStyle: NSImage] = [:]
+
+    static func templateImage(for style: BrandMenuBarIconStyle) -> NSImage {
+        lock.lock()
+        if let existing = cache[style] {
+            lock.unlock()
+            return existing
+        }
+        lock.unlock()
+
+        let rendered = renderTemplateImage(style: style)
+        lock.lock()
+        cache[style] = rendered
+        lock.unlock()
+        return rendered
+    }
+
+    private static func renderTemplateImage(style: BrandMenuBarIconStyle) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let inkColor: NSColor = (style == .paused) ? NSColor.black.withAlphaComponent(0.55) : NSColor.black
+
+            // 1. 圆角方盾外框（与 generate_icon.swift 保持同一几何比例）
+            let shieldRect = NSRect(x: 2.0, y: 2.0, width: 14.0, height: 14.0)
+            let shieldPath = NSBezierPath(roundedRect: shieldRect, xRadius: 3.6, yRadius: 3.6)
+            inkColor.setStroke()
+            shieldPath.lineWidth = (style == .paused) ? 1.25 : 1.5
+            if style == .paused {
+                let dash: [CGFloat] = [2.2, 1.8]
+                shieldPath.setLineDash(dash, count: 2, phase: 0)
+            }
+            shieldPath.stroke()
+
+            // 2. 中心四角星（App 标志性清理星芒）
+            let cx: CGFloat = 9.0
+            let cy: CGFloat = 9.0
+            let outerR: CGFloat = 4.5
+            let innerR: CGFloat = 1.25
+            let star = NSBezierPath()
+            star.move(to: NSPoint(x: cx, y: cy + outerR))
+            star.curve(
+                to: NSPoint(x: cx + outerR, y: cy),
+                controlPoint1: NSPoint(x: cx + innerR, y: cy + innerR),
+                controlPoint2: NSPoint(x: cx + innerR, y: cy + innerR)
+            )
+            star.curve(
+                to: NSPoint(x: cx, y: cy - outerR),
+                controlPoint1: NSPoint(x: cx + innerR, y: cy - innerR),
+                controlPoint2: NSPoint(x: cx + innerR, y: cy - innerR)
+            )
+            star.curve(
+                to: NSPoint(x: cx - outerR, y: cy),
+                controlPoint1: NSPoint(x: cx - innerR, y: cy - innerR),
+                controlPoint2: NSPoint(x: cx - innerR, y: cy - innerR)
+            )
+            star.curve(
+                to: NSPoint(x: cx, y: cy + outerR),
+                controlPoint1: NSPoint(x: cx - innerR, y: cy + innerR),
+                controlPoint2: NSPoint(x: cx - innerR, y: cy + innerR)
+            )
+            star.close()
+
+            if style == .paused {
+                star.lineWidth = 1.15
+                inkColor.setStroke()
+                star.stroke()
+            } else {
+                inkColor.setFill()
+                star.fill()
+            }
+
+            // 3. 告警态：右上角镂空隔离环 + 实心警示点，确保在模板单色模式下依然清晰可见
+            if style == .alert {
+                let badgeCenter = NSPoint(x: 14.8, y: 14.8)
+                let cutoutRect = NSRect(x: badgeCenter.x - 3.3, y: badgeCenter.y - 3.3, width: 6.6, height: 6.6)
+                NSGraphicsContext.current?.cgContext.setBlendMode(.clear)
+                NSBezierPath(ovalIn: cutoutRect).fill()
+
+                NSGraphicsContext.current?.cgContext.setBlendMode(.normal)
+                let dotRect = NSRect(x: badgeCenter.x - 2.3, y: badgeCenter.y - 2.3, width: 4.6, height: 4.6)
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: dotRect).fill()
+            }
+
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
 /// 右上角菜单栏常驻状态图标与实时剩余容量/内存/CPU 标签（独立订阅监控器，实现零延迟动态刷新）
 struct MenuBarStatusLabelView: View {
     @ObservedObject var watcher: TrashWatcher
@@ -105,7 +205,7 @@ struct MenuBarStatusLabelView: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: iconSymbolName)
+            Image(nsImage: BrandMenuBarIconFactory.templateImage(for: iconStyle))
             if let statusText = combinedStatusText {
                 Text(statusText)
                     .monospacedDigit()
@@ -128,14 +228,14 @@ struct MenuBarStatusLabelView: View {
         return parts.joined(separator: " · ")
     }
 
-    private var iconSymbolName: String {
+    private var iconStyle: BrandMenuBarIconStyle {
         if diskMonitor.isBelowAlertThreshold
             || diskMonitor.currentHealthLevel == .critical
             || memoryMonitor.snapshot.pressureLevel == .critical
             || cpuMonitor.snapshot.loadLevel == .high {
-            return "externaldrive.fill.badge.exclamationmark"
+            return .alert
         }
-        return watcher.isMonitoring ? "internaldrive.fill" : "internaldrive"
+        return watcher.isMonitoring ? .active : .paused
     }
 }
 

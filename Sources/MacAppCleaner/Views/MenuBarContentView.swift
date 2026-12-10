@@ -9,6 +9,7 @@ struct MenuBarContentView: View {
     @ObservedObject private var diskMonitor: DiskSpaceMonitor
     @ObservedObject private var memoryMonitor: MemoryPressureMonitor
     @ObservedObject private var cpuMonitor: CPUUsageMonitor
+    @ObservedObject private var updateChecker = AppUpdateChecker.shared
     @StateObject private var uiState = MenuBarUIState()
 
     @Environment(\.openWindow) private var openWindow
@@ -126,20 +127,7 @@ struct MenuBarContentView: View {
 
     private func headerBar(overallHealth: MenuBarOverallHealth) -> some View {
         HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [AppTheme.brand, AppTheme.brandSecondary],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 24, height: 24)
-                Image(systemName: "sparkles.rectangle.stack.fill")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(.white)
-            }
+            BrandAppIconMark(size: 24)
 
             VStack(alignment: .leading, spacing: 0.5) {
                 Text(uiState.showSettings ? "菜单栏与守护设置" : "MacAppCleaner")
@@ -892,8 +880,9 @@ struct MenuBarContentView: View {
                     Spacer(minLength: 4)
 
                     HStack(spacing: 4) {
-                        Image(systemName: "internaldrive.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
+                        Image(nsImage: BrandMenuBarIconFactory.templateImage(for: .active))
+                            .resizable()
+                            .frame(width: 12, height: 12)
                             .foregroundStyle(AppTheme.brand)
                         Text(menuBarLivePreviewText)
                             .font(.system(size: 9.8, weight: .semibold, design: .rounded))
@@ -1013,6 +1002,55 @@ struct MenuBarContentView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                }
+
+                Rectangle()
+                    .fill(AppTheme.dividerLine)
+                    .frame(height: 1)
+
+                HStack(spacing: 7) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.brand)
+                        .frame(width: 20, height: 20)
+                        .background(AppTheme.brand.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("版本 \(updateChecker.formattedVersionLabel)")
+                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .lineLimit(1)
+                        if let statusText = updateChecker.lastStatusText {
+                            Text(statusText)
+                                .font(.system(size: 10))
+                                .foregroundStyle(updateChecker.hasAvailableUpdate ? AppTheme.brand : AppTheme.textTertiary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        dismiss()
+                        updateChecker.checkForUpdatesManually(presentAlert: true)
+                    } label: {
+                        HStack(spacing: 4) {
+                            if updateChecker.isChecking {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
+                            Text(updateChecker.isChecking ? "检查中" : "检查更新")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(AppTheme.brand)
+                        .background(AppTheme.brand.opacity(0.11))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(updateChecker.isChecking)
                 }
             }
             .elevatedCard(padding: 10.5, cornerRadius: 11)

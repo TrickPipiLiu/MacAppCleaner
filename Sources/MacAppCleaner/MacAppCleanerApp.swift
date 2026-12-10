@@ -410,6 +410,12 @@ struct MacAppCleanerApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1240, height: 800)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    AppUpdateChecker.shared.checkForUpdatesManually(presentAlert: true)
+                }
+            }
+
             CommandMenu("扫描与操作") {
                 Button("刷新 / 重新扫描当前模块") {
                     AppDelegate.shared?.showMainConsoleWindow()

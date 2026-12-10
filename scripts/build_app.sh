@@ -8,8 +8,18 @@ APP_NAME="MacAppCleaner"
 DIST_DIR="$ROOT_DIR/dist"
 FINAL_APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 
-# 可选环境变量：若配置了付费 Apple Developer ID Application 证书名称，自动启用 Hardened Runtime 正式签名（供公证零弹窗分发）
-SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
+# 可选环境变量：
+# 1. 若配置了付费 Apple Developer ID Application 证书名称，自动启用 Hardened Runtime + Apple 时间戳正式签名（供公证零弹窗分发）
+# 2. 若未显式配置，优先自动探测本机钥匙串中的自签名代码签名证书 "MacAppCleaner Local"（免付费开发者账号即可永久保留本机 TCC 权限）
+# 3. 均不存在时回退 Ad-hoc 临时签名 "-"
+DEFAULT_LOCAL_CERT="MacAppCleaner Local"
+if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+  SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$DEFAULT_LOCAL_CERT\""; then
+  SIGN_IDENTITY="$DEFAULT_LOCAL_CERT"
+else
+  SIGN_IDENTITY="-"
+fi
 UNIVERSAL_BUILD=true
 
 for arg in "$@"; do
@@ -44,13 +54,13 @@ fi
 
 swift build -c release \
   --disable-sandbox \
-  "${ARCH_FLAGS[@]}" \
+  ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
   --cache-path "$SWIFTPM_CACHE/cache" \
   --config-path "$SWIFTPM_CACHE/config" \
   --security-path "$SWIFTPM_CACHE/security" \
   -Xswiftc -module-cache-path -Xswiftc "$MODULE_CACHE"
 
-BIN_DIR="$(swift build -c release --disable-sandbox "${ARCH_FLAGS[@]}" --cache-path "$SWIFTPM_CACHE/cache" --config-path "$SWIFTPM_CACHE/config" --security-path "$SWIFTPM_CACHE/security" --show-bin-path)"
+BIN_DIR="$(swift build -c release --disable-sandbox ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --cache-path "$SWIFTPM_CACHE/cache" --config-path "$SWIFTPM_CACHE/config" --security-path "$SWIFTPM_CACHE/security" --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"
 
 if [[ "$UNIVERSAL_BUILD" == "true" ]]; then
@@ -83,10 +93,14 @@ swift -module-cache-path "$MODULE_CACHE" "$ROOT_DIR/scripts/generate_icon.swift"
 echo "[4/4] 执行代码签名并原子替换输出产物..."
 xattr -cr "$STAGE_APP" 2>/dev/null || true
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "   使用 Ad-hoc 临时签名（提示：在钥匙串创建名为 \"$DEFAULT_LOCAL_CERT\" 的自签名代码签名证书后，后续更新将自动免重授隐私权限）"
   codesign --force --deep --sign - "$STAGE_APP"
-else
-  echo "   使用 Developer ID 正式签名: $SIGN_IDENTITY"
+elif [[ "$SIGN_IDENTITY" == Developer\ ID\ Application:* ]] || [[ "$SIGN_IDENTITY" == Apple\ Development:* ]] || [[ "$SIGN_IDENTITY" == Apple\ Distribution:* ]]; then
+  echo "   使用 Apple 官方证书正式签名 (Hardened Runtime + Timestamp): $SIGN_IDENTITY"
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$STAGE_APP"
+else
+  echo "   使用本地自签名代码签名证书签名 (本机更新永久保留隐私权限): $SIGN_IDENTITY"
+  codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$STAGE_APP"
 fi
 
 rm -rf "$FINAL_APP_BUNDLE"

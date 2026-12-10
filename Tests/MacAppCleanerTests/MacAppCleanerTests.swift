@@ -416,5 +416,52 @@ struct Phase5UIUXUpgradeSuite {
         // 按 ↑ 返回第二项
         #expect(vm.selectAdjacentApp(offset: -1)?.name == "Beta")
     }
+
+    @Test("BrandMenuBarIconFactory 为三种守护态生成 18×18 同源模板图标")
+    func brandMenuBarTemplateIconsGeneratedCleanly() {
+        for style in [BrandMenuBarIconStyle.active, .paused, .alert] {
+            let img = BrandMenuBarIconFactory.templateImage(for: style)
+            #expect(img.isTemplate)
+            #expect(img.size.width == 18)
+            #expect(img.size.height == 18)
+        }
+    }
+
+    @Test("AppUpdateChecker 语义化版本比对与 GitHub Release 资产挑选准确")
+    func updateCheckerSemanticVersionAndReleaseEvaluation() {
+        #expect(SemanticVersion(parsing: "v1.4.0") == SemanticVersion(parsing: "1.4"))
+        #expect(SemanticVersion(parsing: "v1.4.1")! > SemanticVersion(parsing: "1.4.0")!)
+        #expect(SemanticVersion(parsing: "v1.10.0")! > SemanticVersion(parsing: "v1.9.9")!)
+        #expect(SemanticVersion(parsing: "v2.0.0-beta.1") == SemanticVersion(parsing: "2.0.0"))
+        #expect(SemanticVersion(parsing: "not-a-version") == nil)
+
+        let newerPayload = GitHubReleasePayload(
+            tagName: "v1.5.0",
+            name: "MacAppCleaner 1.5.0",
+            body: "新增菜单栏同源图标与手动检查更新",
+            htmlURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/tag/v1.5.0",
+            assets: [
+                GitHubReleaseAsset(name: "README.txt", browserDownloadURL: "https://example.com/README.txt"),
+                GitHubReleaseAsset(name: "MacAppCleaner-1.5.0.dmg", browserDownloadURL: "https://example.com/MacAppCleaner-1.5.0.dmg")
+            ]
+        )
+        let updateOutcome = AppUpdateChecker.evaluateRelease(currentVersion: "1.4.0", payload: newerPayload)
+        if case .updateAvailable(let current, let latest, _, _, _, let directURL) = updateOutcome {
+            #expect(current == "1.4.0")
+            #expect(latest == "1.5.0")
+            #expect(directURL?.absoluteString == "https://example.com/MacAppCleaner-1.5.0.dmg")
+        } else {
+            Issue.record("预期判定为 updateAvailable，实际得到 \(updateOutcome)")
+        }
+
+        let samePayload = GitHubReleasePayload(
+            tagName: "v1.4.0",
+            name: "MacAppCleaner 1.4.0",
+            body: nil,
+            htmlURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/tag/v1.4.0",
+            assets: nil
+        )
+        #expect(AppUpdateChecker.evaluateRelease(currentVersion: "1.4.0", payload: samePayload) == .upToDate(current: "1.4.0", latest: "1.4.0"))
+    }
 }
 

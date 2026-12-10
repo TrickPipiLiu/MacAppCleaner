@@ -31,22 +31,8 @@ struct MainWindowView: View {
                 // 左上角 84pt 顶栏（支持单击拖拽窗口、双击自动最大化/还原，同时避让左上角红黄绿交通灯按钮）
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 11) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [AppTheme.brand, AppTheme.brandSecondary],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 34, height: 34)
-                                .shadow(color: AppTheme.brand.opacity(0.22), radius: 4, y: 2)
-
-                            Image(systemName: "sparkles.rectangle.stack.fill")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
+                        BrandAppIconMark(size: 34)
+                            .shadow(color: AppTheme.brand.opacity(0.22), radius: 4, y: 2)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text("MacAppCleaner")
@@ -789,6 +775,7 @@ private struct SidebarBottomStatusPod: View {
     @ObservedObject var watcher: TrashWatcher
     @ObservedObject var loginItemManager: LoginItemManager
     @ObservedObject var preferences: AppPreferencesStore
+    @ObservedObject private var updateChecker = AppUpdateChecker.shared
     let onTapDisk: () -> Void
     let onTapSafety: () -> Void
     let onSwitchMode: (WorkspaceExperienceMode) -> Void
@@ -909,6 +896,39 @@ private struct SidebarBottomStatusPod: View {
                     .foregroundStyle(AppTheme.textSecondary)
                     .lineLimit(1)
                 Spacer()
+            }
+
+            Rectangle()
+                .fill(AppTheme.dividerLine)
+                .frame(height: 1)
+
+            HStack(spacing: 6) {
+                Text(updateChecker.formattedVersionLabel)
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(AppTheme.textTertiary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    updateChecker.checkForUpdatesManually(presentAlert: true)
+                } label: {
+                    HStack(spacing: 3.5) {
+                        if updateChecker.isChecking {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        Text(updateChecker.isChecking ? "检查中…" : "检查更新")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(AppTheme.brand)
+                }
+                .buttonStyle(.plain)
+                .disabled(updateChecker.isChecking)
+                .help("手动向 GitHub Releases 检查最新版本")
             }
         }
         .padding(12)

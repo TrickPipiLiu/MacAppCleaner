@@ -932,3 +932,61 @@ extension View {
         modifier(ElevatedCardModifier(padding: padding, cornerRadius: cornerRadius))
     }
 }
+
+// MARK: - 统一品牌应用图标（与 AppIcon.icns / 菜单栏模板图标 100% 同源：圆角方盾 + 四角星）
+
+struct BrandSparkleStarShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let cx = rect.midX
+        let cy = rect.midY
+        let outerR = min(rect.width, rect.height) * 0.5
+        let innerR = outerR * 0.29
+
+        var path = Path()
+        path.move(to: CGPoint(x: cx, y: cy - outerR))
+        path.addQuadCurve(to: CGPoint(x: cx + outerR, y: cy), control: CGPoint(x: cx + innerR, y: cy - innerR))
+        path.addQuadCurve(to: CGPoint(x: cx, y: cy + outerR), control: CGPoint(x: cx + innerR, y: cy + innerR))
+        path.addQuadCurve(to: CGPoint(x: cx - outerR, y: cy), control: CGPoint(x: cx - innerR, y: cy + innerR))
+        path.addQuadCurve(to: CGPoint(x: cx, y: cy - outerR), control: CGPoint(x: cx - innerR, y: cy - innerR))
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct BrandAppIconMark: View {
+    var size: CGFloat = 34
+
+    var body: some View {
+        let outerRadius = size * 0.24
+        let shieldSize = size * 0.56
+        let shieldRadius = shieldSize * 0.24
+        let starSize = size * 0.40
+
+        ZStack {
+            RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.19, green: 0.35, blue: 0.90),
+                            Color(red: 0.16, green: 0.56, blue: 0.94)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            RoundedRectangle(cornerRadius: shieldRadius, style: .continuous)
+                .fill(Color.white.opacity(0.22))
+                .frame(width: shieldSize, height: shieldSize)
+                .overlay {
+                    RoundedRectangle(cornerRadius: shieldRadius, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.92), lineWidth: max(1.0, size * 0.048))
+                }
+
+            BrandSparkleStarShape()
+                .fill(Color.white)
+                .frame(width: starSize, height: starSize)
+        }
+        .frame(width: size, height: size)
+    }
+}
