@@ -50,8 +50,15 @@
 - **`MenuBarContentView` 压力感知折叠**：内存与 CPU 均为 `.normal` 时默认折叠 Top 3 进程明细，点击卡片标题或压力达到 `.elevated/.critical` 时自动展开。
 - **扫描阶段微反馈**：在 `SmartCareView` 与 `SystemJunkCleanerView` 扫描中展示清晰的阶段提示与平滑数字过渡。
 
-### Phase P2（增强体验）：macOS 原生键盘流
-- **`AppUninstallerView` 键盘导航**：支持 `↑/↓` 切换应用列表、`Space` 唤起 macOS 原生 QuickLook 预览残留文件。
+### Phase P2（增强体验 · 已完成）：macOS 原生键盘流
+- **`AppUninstallerView` 键盘导航**：支持 `↑/↓` 切换应用列表、`Space` 唤起 macOS 原生 QuickLook 预览应用包。
+
+### Phase P3（交互反馈闭环与菜单栏精雕）：消除静默操作与状态割裂
+
+| 编号 | 改造项 | 涉及文件 | 验收标准 |
+| :--- | :--- | :--- | :--- |
+| **P3-1** | 状态感知策略胶囊 `SelectionPresetChip` + 空选态自动禁用 | `DesignSystem.swift`、`SystemJunkCleanerView.swift`、`AppUninstallerView.swift`、`UniversalThinningView.swift`、`GlobalDevCachesSubView.swift` | 已命中的勾选策略显示品牌激活态与实心对勾；再次点击已生效策略触发脉冲确认而非静默；0 勾选时「取消全选/全部取消」自动置灰；日常垃圾页点「推荐勾选」若当前筛选隐藏了推荐项则自动切回「全部类别」 |
+| **P3-2** | 菜单栏弹出面板 5 项体验精雕 | `MenuBarComponents.swift`、`MenuBarContentView.swift` | 顶栏胶囊聚合磁盘 × 内存 × CPU 三维最高风险；手动刷新带 360° 旋转与「刚刚已刷新」微提示；内存/CPU 折叠态分 Tab 独立存储且抽屉条槽位化；数值平滑过渡；底部明确为「退出驻留」防误触 |
 
 ---
 

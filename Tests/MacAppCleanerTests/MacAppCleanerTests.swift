@@ -314,19 +314,58 @@ struct Phase5UIUXUpgradeSuite {
         #expect(undoable.undoRecordID == batchID)
     }
 
-    @Test("MenuBarUIState 压力感知折叠逻辑：正常态默认折叠，高负载/待确认/手动展开自动展开")
+    @Test("MenuBarUIState 压力感知折叠逻辑：内存与 CPU 独立折叠态隔离，高负载/待确认自动展开")
     @MainActor
     func menuBarPressureAwareFoldingLogic() {
         let state = MenuBarUIState()
-        #expect(!state.shouldExpandTopProcesses(isPressureElevated: false, hasPendingAction: false))
-        #expect(state.shouldExpandTopProcesses(isPressureElevated: true, hasPendingAction: false))
-        #expect(state.shouldExpandTopProcesses(isPressureElevated: false, hasPendingAction: true))
+        #expect(!state.shouldExpandTopProcesses(for: .memory, isPressureElevated: false, hasPendingAction: false))
+        #expect(!state.shouldExpandTopProcesses(for: .cpu, isPressureElevated: false, hasPendingAction: false))
+        #expect(state.shouldExpandTopProcesses(for: .memory, isPressureElevated: true, hasPendingAction: false))
+        #expect(state.shouldExpandTopProcesses(for: .cpu, isPressureElevated: false, hasPendingAction: true))
 
-        state.isProcessListManuallyExpanded = true
-        #expect(state.shouldExpandTopProcesses(isPressureElevated: false, hasPendingAction: false))
+        // 手动展开内存 Tab 不应影响 CPU Tab
+        state.toggleManualExpansion(for: .memory)
+        #expect(state.shouldExpandTopProcesses(for: .memory, isPressureElevated: false, hasPendingAction: false))
+        #expect(!state.shouldExpandTopProcesses(for: .cpu, isPressureElevated: false, hasPendingAction: false))
 
-        state.isProcessListManuallyExpanded = false
-        #expect(!state.shouldExpandTopProcesses(isPressureElevated: false, hasPendingAction: false))
+        state.resetTransientState()
+        #expect(!state.shouldExpandTopProcesses(for: .memory, isPressureElevated: false, hasPendingAction: false))
+    }
+
+    @Test("MenuBarOverallHealth 三维综合健康聚合优先上报最高风险项")
+    func menuBarOverallHealthAggregation() {
+        let healthy = MenuBarOverallHealth.evaluate(
+            diskHealth: .healthy,
+            isBelowDiskThreshold: false,
+            memoryPressure: .normal,
+            cpuLoad: .normal
+        )
+        #expect(healthy.badgeText == "运行健康")
+
+        // 磁盘充裕但内存告急时，顶栏必须优先上报内存告急，不可显示绿色空间充裕
+        let memCritical = MenuBarOverallHealth.evaluate(
+            diskHealth: .healthy,
+            isBelowDiskThreshold: false,
+            memoryPressure: .critical,
+            cpuLoad: .normal
+        )
+        #expect(memCritical.badgeText == "内存告急")
+
+        let cpuElevated = MenuBarOverallHealth.evaluate(
+            diskHealth: .healthy,
+            isBelowDiskThreshold: false,
+            memoryPressure: .normal,
+            cpuLoad: .elevated
+        )
+        #expect(cpuElevated.badgeText == "CPU 偏高")
+
+        let diskLow = MenuBarOverallHealth.evaluate(
+            diskHealth: .healthy,
+            isBelowDiskThreshold: true,
+            memoryPressure: .normal,
+            cpuLoad: .normal
+        )
+        #expect(diskLow.badgeText == "空间告急")
     }
 
     @Test("AppViewModel 键盘 ↑/↓ 相邻应用切换遵循当前排序边界钳制")

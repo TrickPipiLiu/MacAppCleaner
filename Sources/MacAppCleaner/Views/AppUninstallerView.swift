@@ -387,6 +387,25 @@ struct AppUninstallerView: View {
                             .filter { $0.isSelected && ($0.category == .appSupport || $0.category == .containers || $0.category == .groupContainers) }
                             .reduce(Int64(0)) { $0 + $1.sizeBytes }
 
+                        let currentSelectedIDs = Set(viewModel.currentAppLeftovers.filter(\.isSelected).map(\.id))
+                        let fullUninstallIDs = Set(
+                            viewModel.currentAppLeftovers
+                                .filter { $0.confidence == .exact || $0.confidence == .high }
+                                .map(\.id)
+                        )
+                        let reinstallCategories: Set<LeftoverCategory> = [.appBundle, .caches, .savedState, .logsAndCrash, .httpWebKit]
+                        let reinstallIDs = Set(
+                            viewModel.currentAppLeftovers
+                                .filter { ($0.confidence == .exact || $0.confidence == .high) && reinstallCategories.contains($0.category) }
+                                .map(\.id)
+                        )
+                        let resetCategories: Set<LeftoverCategory> = [.caches, .preferences, .savedState, .logsAndCrash, .httpWebKit]
+                        let resetIDs = Set(
+                            viewModel.currentAppLeftovers
+                                .filter { ($0.confidence == .exact || $0.confidence == .high) && resetCategories.contains($0.category) }
+                                .map(\.id)
+                        )
+
                         VStack(spacing: 0) {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
@@ -395,27 +414,42 @@ struct AppUninstallerView: View {
                                         .foregroundStyle(AppTheme.textTertiary)
                                         .fixedSize()
 
-                                    Button("彻底卸载（推荐）") {
+                                    SelectionPresetChip(
+                                        title: "彻底卸载（推荐）",
+                                        activeTitle: "彻底卸载",
+                                        count: fullUninstallIDs.count,
+                                        isActive: !fullUninstallIDs.isEmpty && currentSelectedIDs == fullUninstallIDs,
+                                        isDisabled: fullUninstallIDs.isEmpty
+                                    ) {
                                         viewModel.setAllLeftoversSelection(true, onlyExactAndHigh: true)
                                     }
-                                    .buttonStyle(SubtleSecondaryButtonStyle())
 
-                                    Button("重装修复保数据") {
+                                    SelectionPresetChip(
+                                        title: "重装修复保数据",
+                                        count: reinstallIDs.count,
+                                        isActive: !reinstallIDs.isEmpty && currentSelectedIDs == reinstallIDs,
+                                        isDisabled: reinstallIDs.isEmpty
+                                    ) {
                                         viewModel.setReinstallKeepUserDataSelection()
                                     }
-                                    .buttonStyle(SubtleSecondaryButtonStyle())
                                     .help("仅勾选应用本体与纯缓存，100% 保留本地聊天记录、笔记归档、数据库连接与个人设置")
 
-                                    Button("重置缓存与配置（保本体）") {
+                                    SelectionPresetChip(
+                                        title: "重置缓存与配置（保本体）",
+                                        activeTitle: "重置缓存与配置",
+                                        count: resetIDs.count,
+                                        isActive: !resetIDs.isEmpty && currentSelectedIDs == resetIDs,
+                                        isDisabled: resetIDs.isEmpty
+                                    ) {
                                         viewModel.setResetAppConfigAndCacheSelection()
                                     }
-                                    .buttonStyle(SubtleSecondaryButtonStyle())
                                     .help("保留 .app 应用本体与 Application Support / Containers 用户数据，仅将缓存、偏好设置与临时状态移入废纸篓")
 
                                     Button("全部取消") {
                                         viewModel.setAllLeftoversSelection(false)
                                     }
                                     .buttonStyle(SubtleSecondaryButtonStyle())
+                                    .disabled(selectedLeftoverCount == 0)
 
                                     if hasAdminItemsSelected {
                                         StatusTagPill(

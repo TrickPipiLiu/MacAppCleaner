@@ -85,17 +85,33 @@ struct SystemJunkCleanerView: View {
 
                 Spacer(minLength: 8)
 
-                Button("推荐勾选（仅纯缓存与日志）") {
+                let recommendedIDs = Set(
+                    viewModel.systemJunkItems
+                        .filter { $0.safetyTier == .safeAutoReclaim && !$0.requiresAdmin }
+                        .map(\.id)
+                )
+                let currentSelectedIDs = Set(selectedItems.map(\.id))
+                let isRecommendedActive = !recommendedIDs.isEmpty && currentSelectedIDs == recommendedIDs
+
+                SelectionPresetChip(
+                    title: "推荐勾选",
+                    activeTitle: "已按推荐勾选",
+                    count: recommendedIDs.count,
+                    isActive: isRecommendedActive,
+                    isDisabled: recommendedIDs.isEmpty
+                ) {
+                    if viewModel.systemJunkKindFilter == .downloadedInstallers {
+                        viewModel.systemJunkKindFilter = nil
+                    }
                     viewModel.selectRecommendedSystemJunkOnly()
                 }
-                .buttonStyle(SubtleSecondaryButtonStyle())
-                .disabled(viewModel.systemJunkItems.isEmpty)
+                .help("勾选所有无损纯缓存与崩溃日志（不含安装包与需管理员项）")
 
                 Button("取消全选") {
                     viewModel.deselectAllSystemJunk()
                 }
                 .buttonStyle(SubtleSecondaryButtonStyle())
-                .disabled(viewModel.systemJunkItems.isEmpty)
+                .disabled(selectedItems.isEmpty)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 11)

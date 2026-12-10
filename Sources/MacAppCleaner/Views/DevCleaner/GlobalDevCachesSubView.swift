@@ -48,17 +48,29 @@ struct GlobalDevCachesSubView: View {
 
                 Spacer(minLength: 8)
 
-                Button("推荐勾选") {
+                let recommendedIDs = Set(
+                    store.devCacheItems
+                        .filter { $0.safetyTier == .safeReclaim && !$0.isHostToolRunning }
+                        .map(\.id)
+                )
+                let currentSelectedIDs = Set(selectedItems.map(\.id))
+
+                SelectionPresetChip(
+                    title: "推荐勾选",
+                    activeTitle: "已按推荐勾选",
+                    count: recommendedIDs.count,
+                    isActive: !recommendedIDs.isEmpty && currentSelectedIDs == recommendedIDs,
+                    isDisabled: recommendedIDs.isEmpty
+                ) {
                     store.selectSafeDevCachesOnly()
                 }
-                .buttonStyle(SubtleSecondaryButtonStyle())
-                .disabled(store.devCacheItems.isEmpty)
+                .help("仅勾选安全可回收且宿主工具未运行的开发缓存")
 
                 Button("取消全选") {
                     store.deselectAllDevCaches()
                 }
                 .buttonStyle(SubtleSecondaryButtonStyle())
-                .disabled(store.devCacheItems.isEmpty)
+                .disabled(selectedItems.isEmpty)
 
                 Button {
                     Task { await store.runDevCachesScan() }

@@ -30,12 +30,20 @@ struct MenuBarContentView: View {
         let cpuSnap = cpuMonitor.snapshot
 
         let isMemoryListExpanded = uiState.shouldExpandTopProcesses(
+            for: .memory,
             isPressureElevated: memSnap.pressureLevel != .normal,
             hasPendingAction: memoryMonitor.pendingConfirmation != nil
         )
         let isCPUListExpanded = uiState.shouldExpandTopProcesses(
+            for: .cpu,
             isPressureElevated: cpuSnap.loadLevel != .normal,
             hasPendingAction: cpuMonitor.pendingQuitConsumer != nil
+        )
+        let overallHealth = MenuBarOverallHealth.evaluate(
+            diskHealth: health,
+            isBelowDiskThreshold: diskMonitor.isBelowAlertThreshold,
+            memoryPressure: memSnap.pressureLevel,
+            cpuLoad: cpuSnap.loadLevel
         )
 
         let layoutSignature = [
@@ -57,8 +65,8 @@ struct MenuBarContentView: View {
         ].joined(separator: "|")
 
         VStack(alignment: .leading, spacing: 9) {
-            // 1. 顶部品牌标识与操作栏（刷新 + 偏好设置切页）
-            headerBar(health: health)
+            // 1. 顶部品牌标识与操作栏（综合健康胶囊 + 刷新 + 偏好设置切页）
+            headerBar(overallHealth: overallHealth)
 
             if uiState.showSettings {
                 settingsPageCard
@@ -90,8 +98,7 @@ struct MenuBarContentView: View {
             txn.animation = nil
         }
         .onAppear {
-            uiState.showSettings = false
-            uiState.isProcessListManuallyExpanded = false
+            uiState.resetTransientState()
             memoryMonitor.beginActiveObservation()
             cpuMonitor.beginActiveObservation()
             diskMonitor.refreshAsync()
@@ -107,8 +114,7 @@ struct MenuBarContentView: View {
             }
         }
         .onDisappear {
-            uiState.showSettings = false
-            uiState.isProcessListManuallyExpanded = false
+            uiState.resetTransientState()
             memoryMonitor.endActiveObservation()
             cpuMonitor.endActiveObservation()
             memoryMonitor.cancelPendingConfirmation()
@@ -118,7 +124,7 @@ struct MenuBarContentView: View {
 
     // MARK: - 1. 顶部品牌与切页栏
 
-    private func headerBar(health: DiskHealthLevel) -> some View {
+    private func headerBar(overallHealth: MenuBarOverallHealth) -> some View {
         HStack(spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -139,9 +145,15 @@ struct MenuBarContentView: View {
                 Text(uiState.showSettings ? "菜单栏与守护设置" : "MacAppCleaner")
                     .font(.system(size: 12.5, weight: .bold, design: .rounded))
                     .foregroundStyle(AppTheme.textPrimary)
-                Text(uiState.showSettings ? "自定义状态栏指标与开机守护" : (watcher.isMonitoring ? "磁盘、内存与 CPU 实时守护中" : "废纸篓监听已暂停"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(AppTheme.textTertiary)
+                Text(
+                    uiState.showSettings
+                        ? "自定义状态栏指标与开机守护"
+                        : (uiState.justRefreshedNotice
+                            ? "刚刚已刷新磁盘、内存与 CPU 指标"
+                            : (watcher.isMonitoring ? "磁盘、内存与 CPU 实时守护中" : "废纸篓监听已暂停"))
+                )
+                    .font(.system(size: 11, weight: uiState.justRefreshedNotice ? .medium : .regular))
+                    .foregroundStyle(uiState.justRefreshedNotice ? AppTheme.sage : AppTheme.textTertiary)
                     .lineLimit(1)
             }
 
@@ -166,19 +178,22 @@ struct MenuBarContentView: View {
                 .buttonStyle(.plain)
             } else {
                 StatusTagPill(
-                    text: health.badgeText,
-                    icon: health == .healthy ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
-                    tone: healthTone(health)
+                    text: overallHealth.badgeText,
+                    icon: overallHealth.icon,
+                    tone: overallHealth.tone
                 )
 
                 Button {
+                    uiState.triggerManualRefreshFeedback()
                     diskMonitor.refreshAsync()
                     memoryMonitor.refreshAsync(includeTopProcesses: true)
                     cpuMonitor.refreshAsync(includeTopProcesses: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle((diskMonitor.isRefreshing || memoryMonitor.isRefreshing || cpuMonitor.isRefreshing) ? AppTheme.brand : AppTheme.textSecondary)
+                        .foregroundStyle((diskMonitor.isRefreshing || memoryMonitor.isRefreshing || cpuMonitor.isRefreshing || uiState.justRefreshedNotice) ? AppTheme.brand : AppTheme.textSecondary)
+                        .rotationEffect(.degrees(uiState.refreshSpinTurns * 360))
+                        .animation(.easeOut(duration: 0.45), value: uiState.refreshSpinTurns)
                         .frame(width: 24, height: 24)
                         .background(AppTheme.subtleFill)
                         .clipShape(Circle())
@@ -259,6 +274,7 @@ struct MenuBarContentView: View {
                         Text(ByteFormatter.string(from: snap.availableImportantBytes))
                             .font(.system(size: 17, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .contentTransition(.numericText())
                             .foregroundStyle(health == .critical ? AppTheme.danger : (health == .caution ? AppTheme.ochre : AppTheme.textPrimary))
                         Text("可用")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -319,6 +335,7 @@ struct MenuBarContentView: View {
                             Text("\(memSnap.usedPercentageInt)%")
                                 .font(.system(size: 12.5, weight: .bold, design: .rounded))
                                 .monospacedDigit()
+                                .contentTransition(.numericText())
                                 .foregroundStyle(memoryPressureColor(memSnap.pressureLevel))
                         }
 
@@ -344,8 +361,8 @@ struct MenuBarContentView: View {
                     .overlay {
                         RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                             .strokeBorder(
-                                isMemoryActive ? AppTheme.brand.opacity(0.42) : AppTheme.borderSubtle,
-                                lineWidth: isMemoryActive ? 1.2 : 0.8
+                                isMemoryActive ? AppTheme.brand.opacity(0.48) : AppTheme.borderSubtle,
+                                lineWidth: isMemoryActive ? 1.3 : 0.8
                             )
                     }
                     .interactiveHover(
@@ -377,6 +394,7 @@ struct MenuBarContentView: View {
                             Text("\(cpuSnap.totalPercentageInt)%")
                                 .font(.system(size: 12.5, weight: .bold, design: .rounded))
                                 .monospacedDigit()
+                                .contentTransition(.numericText())
                                 .foregroundStyle(cpuLoadColor(cpuSnap.loadLevel))
                         }
 
@@ -498,13 +516,10 @@ struct MenuBarContentView: View {
         if !memSnap.topConsumers.isEmpty {
             let isPressureElevated = (memSnap.pressureLevel != .normal)
             let isExpanded = uiState.shouldExpandTopProcesses(
+                for: .memory,
                 isPressureElevated: isPressureElevated,
                 hasPendingAction: memoryMonitor.pendingConfirmation != nil
             )
-
-            Rectangle()
-                .fill(AppTheme.dividerLine)
-                .frame(height: 1)
 
             processFoldHeaderRow(
                 title: "内存占用 Top \(memSnap.topConsumers.count)",
@@ -512,7 +527,7 @@ struct MenuBarContentView: View {
                 isExpanded: isExpanded,
                 canCollapse: !isPressureElevated && memoryMonitor.pendingConfirmation == nil
             ) {
-                uiState.isProcessListManuallyExpanded.toggle()
+                uiState.toggleManualExpansion(for: .memory)
             }
 
             if isExpanded {
@@ -714,6 +729,7 @@ struct MenuBarContentView: View {
         } else {
             let isLoadElevated = (cpuSnap.loadLevel != .normal)
             let isExpanded = uiState.shouldExpandTopProcesses(
+                for: .cpu,
                 isPressureElevated: isLoadElevated,
                 hasPendingAction: cpuMonitor.pendingQuitConsumer != nil
             )
@@ -724,7 +740,7 @@ struct MenuBarContentView: View {
                 isExpanded: isExpanded,
                 canCollapse: !isLoadElevated && cpuMonitor.pendingQuitConsumer == nil
             ) {
-                uiState.isProcessListManuallyExpanded.toggle()
+                uiState.toggleManualExpansion(for: .cpu)
             }
 
             if isExpanded {
@@ -1024,11 +1040,16 @@ struct MenuBarContentView: View {
             Button {
                 NSApplication.shared.terminate(nil)
             } label: {
-                Text("退出")
-                    .padding(.horizontal, 4)
+                HStack(spacing: 4) {
+                    Image(systemName: "power")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("退出驻留")
+                }
+                .padding(.horizontal, 2)
             }
             .buttonStyle(SubtleSecondaryButtonStyle())
             .keyboardShortcut("q")
+            .help("彻底退出 MacAppCleaner（将停止后台废纸篓监听）")
         }
     }
 
@@ -1041,14 +1062,6 @@ struct MenuBarContentView: View {
             Task {
                 await asyncAction()
             }
-        }
-    }
-
-    private func healthTone(_ level: DiskHealthLevel) -> SemanticTone {
-        switch level {
-        case .healthy:  return .emerald
-        case .caution:  return .amber
-        case .critical: return .crimson
         }
     }
 
@@ -1068,7 +1081,7 @@ struct MenuBarContentView: View {
         }
     }
 
-    /// 压力感知进程明细折叠/展开标题行：正常负载时一行收起，高负载自动展开
+    /// 压力感知进程明细折叠/展开抽屉条：正常负载时一行槽位化收起，高负载自动展开
     private func processFoldHeaderRow(
         title: String,
         summary: String?,
@@ -1106,15 +1119,23 @@ struct MenuBarContentView: View {
                         .foregroundStyle(AppTheme.ochre)
                 }
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(AppTheme.subtleFill.opacity(0.48))
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(AppTheme.borderSubtle, lineWidth: 0.8)
+            }
             .interactiveHover(
-                cornerRadius: 6,
-                hoverFill: AppTheme.subtleFill.opacity(0.65),
-                hoverBorder: .clear,
+                cornerRadius: 7,
+                hoverFill: AppTheme.subtleFill.opacity(0.85),
+                hoverBorder: AppTheme.brand.opacity(0.24),
                 isEnabled: canCollapse
             )
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(!canCollapse)

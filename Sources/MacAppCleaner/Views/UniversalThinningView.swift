@@ -100,16 +100,29 @@ struct UniversalThinningView: View {
 
                 Spacer(minLength: 6)
 
-                Button("推荐勾选") {
+                let recommendedIDs = Set(
+                    store.universalCandidates
+                        .filter { !$0.isLocked && !$0.isRunning && !$0.hasSelfCheckRuntimeHint && $0.reclaimableBytes >= 5_000_000 }
+                        .map(\.id)
+                )
+                let currentSelectedIDs = Set(selectedApps.map(\.id))
+
+                SelectionPresetChip(
+                    title: "推荐勾选",
+                    activeTitle: "已按推荐勾选",
+                    count: recommendedIDs.count,
+                    isActive: !recommendedIDs.isEmpty && currentSelectedIDs == recommendedIDs,
+                    isDisabled: recommendedIDs.isEmpty
+                ) {
                     store.selectRecommendedUniversalApps()
                 }
-                .buttonStyle(SubtleSecondaryButtonStyle())
-                .help("推荐勾选纯原生可安全瘦身应用")
+                .help("推荐勾选纯原生可安全瘦身应用（自动避开运行中与自校验框架应用）")
 
                 Button("全不选") {
                     store.deselectAllUniversalApps()
                 }
                 .buttonStyle(SubtleSecondaryButtonStyle())
+                .disabled(selectedApps.isEmpty)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 12)

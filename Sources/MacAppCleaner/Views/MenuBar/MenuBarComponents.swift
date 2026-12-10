@@ -6,17 +6,94 @@ import AppKit
 final class MenuBarUIState: ObservableObject {
     @Published var showSettings: Bool = false
     @Published var metricTab: MenuBarMetricTab = .memory
-    /// 当系统内存/CPU 处于正常态时默认折叠 Top 3 进程明细；用户点击可手动展开/收起
-    @Published var isProcessListManuallyExpanded: Bool = false
+    /// 内存与 CPU 的手动展开态各自独立，避免切 Tab 时状态串扰
+    @Published var isMemoryListManuallyExpanded: Bool = false
+    @Published var isCPUListManuallyExpanded: Bool = false
+    /// 手动刷新 360° 旋转计数与短暂确认微提示
+    @Published var refreshSpinTurns: Double = 0
+    @Published var justRefreshedNotice: Bool = false
+    private var refreshNoticeTask: Task<Void, Never>?
 
-    func shouldExpandTopProcesses(isPressureElevated: Bool, hasPendingAction: Bool) -> Bool {
-        isPressureElevated || hasPendingAction || isProcessListManuallyExpanded
+    func shouldExpandTopProcesses(
+        for tab: MenuBarMetricTab,
+        isPressureElevated: Bool,
+        hasPendingAction: Bool
+    ) -> Bool {
+        let manual = (tab == .memory) ? isMemoryListManuallyExpanded : isCPUListManuallyExpanded
+        return isPressureElevated || hasPendingAction || manual
+    }
+
+    func toggleManualExpansion(for tab: MenuBarMetricTab) {
+        switch tab {
+        case .memory:
+            isMemoryListManuallyExpanded.toggle()
+        case .cpu:
+            isCPUListManuallyExpanded.toggle()
+        }
+    }
+
+    func resetTransientState() {
+        showSettings = false
+        isMemoryListManuallyExpanded = false
+        isCPUListManuallyExpanded = false
+        justRefreshedNotice = false
+        refreshNoticeTask?.cancel()
+        refreshNoticeTask = nil
+    }
+
+    func triggerManualRefreshFeedback() {
+        refreshSpinTurns += 1
+        justRefreshedNotice = true
+        refreshNoticeTask?.cancel()
+        refreshNoticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            guard !Task.isCancelled else { return }
+            self?.justRefreshedNotice = false
+        }
+    }
+
+    deinit {
+        refreshNoticeTask?.cancel()
     }
 }
 
 enum MenuBarMetricTab: Equatable {
     case memory
     case cpu
+}
+
+/// 顶部状态胶囊三维综合健康评估（磁盘 × 内存 × CPU 取最高风险等级，杜绝内存告急时顶部仍显示绿色空间充裕）
+struct MenuBarOverallHealth: Equatable {
+    let badgeText: String
+    let icon: String
+    let tone: SemanticTone
+
+    static func evaluate(
+        diskHealth: DiskHealthLevel,
+        isBelowDiskThreshold: Bool,
+        memoryPressure: MemoryPressureLevel,
+        cpuLoad: CPULoadLevel
+    ) -> MenuBarOverallHealth {
+        if memoryPressure == .critical {
+            return MenuBarOverallHealth(badgeText: "内存告急", icon: "exclamationmark.octagon.fill", tone: .crimson)
+        }
+        if diskHealth == .critical || isBelowDiskThreshold {
+            return MenuBarOverallHealth(badgeText: "空间告急", icon: "exclamationmark.triangle.fill", tone: .crimson)
+        }
+        if cpuLoad == .high {
+            return MenuBarOverallHealth(badgeText: "CPU 高负载", icon: "exclamationmark.triangle.fill", tone: .crimson)
+        }
+        if memoryPressure == .warning {
+            return MenuBarOverallHealth(badgeText: "内存偏高", icon: "exclamationmark.triangle.fill", tone: .amber)
+        }
+        if cpuLoad == .elevated {
+            return MenuBarOverallHealth(badgeText: "CPU 偏高", icon: "exclamationmark.triangle.fill", tone: .amber)
+        }
+        if diskHealth == .caution {
+            return MenuBarOverallHealth(badgeText: "空间偏紧", icon: "exclamationmark.triangle.fill", tone: .amber)
+        }
+        return MenuBarOverallHealth(badgeText: "运行健康", icon: "checkmark.circle.fill", tone: .emerald)
+    }
 }
 
 /// 右上角菜单栏常驻状态图标与实时剩余容量/内存/CPU 标签（独立订阅监控器，实现零延迟动态刷新）

@@ -381,6 +381,105 @@ private struct SubtleSecondaryButtonBody<Label: View>: View {
     }
 }
 
+// MARK: - 状态感知勾选策略胶囊（消除幂等点击无反馈：命中当前策略自动高亮对勾，重复点击提供轻脉冲确认）
+
+@MainActor
+private final class PresetPulseBox: ObservableObject {
+    @Published var isPulsing: Bool = false
+    private var resetTask: Task<Void, Never>?
+
+    func triggerPulse() {
+        resetTask?.cancel()
+        isPulsing = true
+        resetTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled else { return }
+            self?.isPulsing = false
+        }
+    }
+
+    deinit {
+        resetTask?.cancel()
+    }
+}
+
+struct SelectionPresetChip: View {
+    let title: String
+    var activeTitle: String? = nil
+    var count: Int? = nil
+    let isActive: Bool
+    var isDisabled: Bool = false
+    let action: () -> Void
+
+    @StateObject private var hoverState = HoverStateBox()
+    @StateObject private var pulseBox = PresetPulseBox()
+
+    private var displayTitle: String {
+        let base = isActive ? (activeTitle ?? title) : title
+        if let count, count > 0 {
+            return "\(base) (\(count))"
+        }
+        return base
+    }
+
+    var body: some View {
+        Button {
+            if isActive {
+                pulseBox.triggerPulse()
+            }
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                if isActive {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(AppTheme.brand)
+                }
+                Text(displayTitle)
+                    .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(
+                isDisabled
+                    ? AppTheme.textTertiary
+                    : (isActive ? AppTheme.brand : AppTheme.textPrimary)
+            )
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        isActive
+                            ? AppTheme.brand.opacity(pulseBox.isPulsing ? 0.22 : 0.11)
+                            : (hoverState.isHovered && !isDisabled ? AppTheme.subtleFill.opacity(0.65) : AppTheme.cardSurface)
+                    )
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        isActive
+                            ? AppTheme.brand.opacity(pulseBox.isPulsing ? 0.65 : 0.35)
+                            : (hoverState.isHovered && !isDisabled ? AppTheme.brand.opacity(0.32) : AppTheme.borderSubtle),
+                        lineWidth: isActive ? 1.15 : 1
+                    )
+            }
+            .scaleEffect(pulseBox.isPulsing ? 1.035 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: hoverState.isHovered)
+            .animation(.easeOut(duration: 0.14), value: isActive)
+            .animation(.spring(response: 0.22, dampingFraction: 0.68), value: pulseBox.isPulsing)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .onHover { inside in
+            hoverState.isHovered = inside
+        }
+        .layoutPriority(1)
+    }
+}
+
 // MARK: - 统一语义胶囊徽章
 
 struct StatusTagPill: View {
