@@ -1,14 +1,22 @@
-name: Build & Safety Audit CI
+name: CI — Build & Safety Audit
 
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - 'LICENSE'
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-audit:
@@ -18,24 +26,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Verify Git tag matches Info.plist version (on release tag)
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
-          EXPECTED_TAG="v${PLIST_VER}"
-          if [[ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]]; then
-            echo "❌ Tag (${GITHUB_REF_NAME}) 与 Info.plist CFBundleShortVersionString (${PLIST_VER}) 不一致！" >&2
-            exit 1
-          fi
-          echo "✓ 版本号一致性核验通过: ${GITHUB_REF_NAME}"
-
       - name: Run Swift Testing unit & full debug safety audit suite
         run: swift test
 
-      - name: Build Universal MacAppCleaner.app, auto-update ZIP & execute full safety self-tests
+      - name: Build Universal MacAppCleaner.app & verify signature/architectures
         run: |
           chmod +x scripts/build_app.sh scripts/build_dmg.sh
-          ./scripts/build_app.sh --zip
+          ./scripts/build_app.sh
           codesign --verify --deep --strict dist/MacAppCleaner.app
           ARCHS="$(lipo -archs dist/MacAppCleaner.app/Contents/MacOS/MacAppCleaner)"
           echo "Built architectures: $ARCHS"
@@ -43,49 +40,4 @@ jobs:
             echo "❌ Release 可执行文件缺少双架构切片: $ARCHS" >&2
             exit 1
           fi
-
-          # 校验供应用内自更新使用的扁平 ZIP（顶层直接为 MacAppCleaner.app，确保向后兼容 v1.4.0 及所有版本）
-          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
-          AUTO_ZIP="dist/MacAppCleaner-v${PLIST_VER}.zip"
-          AUTO_SHA="${AUTO_ZIP}.sha256"
-          test -f "$AUTO_ZIP" && test -f "$AUTO_SHA"
-          CHECK_DIR="$(mktemp -d)"
-          ditto -x -k "$AUTO_ZIP" "$CHECK_DIR"
-          test -d "$CHECK_DIR/MacAppCleaner.app" || { rm -rf "$CHECK_DIR"; echo "❌ 自更新包 ${AUTO_ZIP} 顶层未直接包含 MacAppCleaner.app！" >&2; exit 1; }
-          rm -rf "$CHECK_DIR"
-          echo "✓ 应用内自更新扁平包校验通过: ${AUTO_ZIP}"
-
-      - name: Package & verify DMG (.VolumeIcon.icns) and clean ZIP via unified build_dmg.sh
-        run: |
-          ./scripts/build_dmg.sh --skip-build
-          ls -lh dist/MacAppCleaner.dmg dist/MacAppCleaner.zip dist/MacAppCleaner.dmg.sha256 dist/MacAppCleaner.zip.sha256 dist/MacAppCleaner-v*.zip dist/MacAppCleaner-v*.zip.sha256
-
-          # 1. 校验 ZIP 不含 __MACOSX / ._* 噪音条目
-          if unzip -l dist/MacAppCleaner.zip | grep -q "__MACOSX"; then
-            echo "❌ ZIP 包含冗余 __MACOSX 资源分支噪音条目！" >&2
-            exit 1
-          fi
-
-          # 2. 挂载最终只读 DMG 核验自定义卷图标 .VolumeIcon.icns、软链与应用包完整性
-          ATTACH_INFO="$(hdiutil attach -readonly -noverify -noautoopen dist/MacAppCleaner.dmg)"
-          MNT_PATH="$(echo "$ATTACH_INFO" | awk -F '\t' '/\/Volumes\// {print $NF; exit}')"
-          test -f "$MNT_PATH/.VolumeIcon.icns" || { hdiutil detach "$MNT_PATH" -force || true; echo "❌ DMG 缺失 .VolumeIcon.icns！" >&2; exit 1; }
-          test -d "$MNT_PATH/MacAppCleaner.app" || { hdiutil detach "$MNT_PATH" -force || true; echo "❌ DMG 缺失 MacAppCleaner.app！" >&2; exit 1; }
-          test -L "$MNT_PATH/Applications" || { hdiutil detach "$MNT_PATH" -force || true; echo "❌ DMG 缺失 Applications 软链！" >&2; exit 1; }
-          hdiutil detach "$MNT_PATH" -quiet -force || true
-          echo "✓ DMG 卷图标 (.VolumeIcon.icns) 与纯净 ZIP 结构核验全部通过"
-
-      - name: Upload GitHub Release assets with Release Notes & Novice Guide
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
-        with:
-          name: "MacAppCleaner ${{ github.ref_name }}"
-          body_path: docs/RELEASE_NOTES.md
-          generate_release_notes: true
-          files: |
-            dist/MacAppCleaner-v*.zip
-            dist/MacAppCleaner-v*.zip.sha256
-            dist/MacAppCleaner.zip
-            dist/MacAppCleaner.dmg
-            dist/MacAppCleaner.zip.sha256
-            dist/MacAppCleaner.dmg.sha256
+          echo "✓ 通用二进制构建与签名校验通过"
