@@ -64,6 +64,7 @@ struct MenuBarContentView: View {
             "\(cpuSnap.topConsumers.count)",
             loginItemManager.autoStartState == .requiresSystemApproval ? "1" : "0",
             updateChecker.isUpdating ? "U1" : "U0",
+            updateChecker.isReadyToRestart ? "R1" : "R0",
             updateChecker.availableUpdate != nil ? "A1" : "A0",
             updateChecker.lastStatusText != nil ? "L1" : "L0"
         ].joined(separator: "|")
@@ -210,7 +211,7 @@ struct MenuBarContentView: View {
 
                         if updateChecker.hasAvailableUpdate {
                             Circle()
-                                .fill(AppTheme.brand)
+                                .fill(updateChecker.isReadyToRestart ? AppTheme.sage : AppTheme.brand)
                                 .frame(width: 6.5, height: 6.5)
                                 .overlay {
                                     Circle()
@@ -221,7 +222,13 @@ struct MenuBarContentView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help(updateChecker.hasAvailableUpdate ? "发现新版本可用 · 点击进入设置重启更新" : "配置菜单栏显示项、低空间预警线与开机自启")
+                .help(
+                    updateChecker.isReadyToRestart
+                        ? "新版本已预下载并验签就绪 · 点击进入设置 1 秒重启更新"
+                        : (updateChecker.hasAvailableUpdate
+                            ? "发现新版本可用 · 点击进入设置重启更新"
+                            : "配置菜单栏显示项、低空间预警线与开机自启")
+                )
                 .accessibilityLabel("打开菜单栏与守护设置")
             }
         }
@@ -1027,16 +1034,16 @@ struct MenuBarContentView: View {
                 MenuBarCompactSwitchRow(
                     icon: "sparkles.tv.fill",
                     iconTint: AppTheme.brand,
-                    title: "每日自动静默检查新版本",
+                    title: "自动检查并预下载新版本",
                     isOn: $updateChecker.autoCheckEnabled
                 )
 
                 HStack(spacing: 7) {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(AppTheme.brand)
+                        .foregroundStyle(updateChecker.isReadyToRestart ? AppTheme.sage : AppTheme.brand)
                         .frame(width: 20, height: 20)
-                        .background(AppTheme.brand.opacity(0.12))
+                        .background((updateChecker.isReadyToRestart ? AppTheme.sage : AppTheme.brand).opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 1.5) {
@@ -1058,7 +1065,11 @@ struct MenuBarContentView: View {
                         if let stage = updateChecker.updateStageText ?? updateChecker.lastStatusText {
                             Text(stage)
                                 .font(.system(size: 10))
-                                .foregroundStyle(updateChecker.hasAvailableUpdate || updateChecker.isUpdating ? AppTheme.brand : AppTheme.textTertiary)
+                                .foregroundStyle(
+                                    updateChecker.isReadyToRestart
+                                        ? AppTheme.sage
+                                        : (updateChecker.hasAvailableUpdate || updateChecker.isUpdating ? AppTheme.brand : AppTheme.textTertiary)
+                                )
                                 .lineLimit(1)
                         }
                     }
@@ -1070,12 +1081,12 @@ struct MenuBarContentView: View {
                             dismiss()
                             updateChecker.presentAvailableUpdatePrompt()
                         } label: {
-                            Text("重启更新 v\(update.latestVersion)")
+                            Text(updateChecker.isReadyToRestart ? "立即重启 v\(update.latestVersion)" : "重启更新 v\(update.latestVersion)")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .padding(.horizontal, 8.5)
                                 .padding(.vertical, 4)
                                 .foregroundStyle(.white)
-                                .background(AppTheme.brand)
+                                .background(updateChecker.isReadyToRestart ? AppTheme.sage : AppTheme.brand)
                                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -1235,4 +1246,3 @@ struct MenuBarContentView: View {
         .disabled(!canCollapse)
     }
 }
-

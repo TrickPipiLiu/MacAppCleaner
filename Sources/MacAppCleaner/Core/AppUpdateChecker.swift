@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import CryptoKit
 import Darwin
 
 /// 轻量语义化版本解析与比对（支持 v1.4.0 / 1.4 / 1.4.0-beta.1 等常见 GitHub Tag 格式）
@@ -78,8 +79,16 @@ struct AvailableUpdateInfo: Equatable {
     let releasePageURL: URL
     /// 支持应用内全自动下载、验签与原子替换重启的 .zip 资产地址
     let autoInstallZipURL: URL?
+    /// 对应的 .zip.sha256 校验文件地址（存在时强制执行 CryptoKit SHA-256 完整性校验）
+    let sha256DownloadURL: URL?
     /// 兜底直链（如 .dmg 或 .zip）
     let directDownloadURL: URL?
+}
+
+struct StagedUpdateInfo: Equatable {
+    let update: AvailableUpdateInfo
+    let stagedAppURL: URL
+    let stageRoot: URL
 }
 
 enum UpdateCheckOutcome: Equatable {
@@ -220,7 +229,7 @@ private final class ZipDownloadDelegate: NSObject, URLSessionDownloadDelegate, @
     }
 }
 
-/// 纯原生自动/手动检查更新 + 同证书免重授原子替换重启引擎（零第三方依赖）
+/// 纯原生自动/手动检查更新 + 后台静默预下载 + SHA-256/同证书免重授原子替换秒级重启引擎（零第三方依赖）
 @MainActor
 final class AppUpdateChecker: ObservableObject {
     static let shared = AppUpdateChecker()
@@ -228,13 +237,16 @@ final class AppUpdateChecker: ObservableObject {
     nonisolated static let expectedBundleIdentifier = "com.trickpipiliu.MacAppCleaner"
     nonisolated static let releasesPageURL = URL(string: "https://github.com/TrickPipiLiu/MacAppCleaner/releases")!
     nonisolated static let latestReleaseAPIURL = URL(string: "https://api.github.com/repos/TrickPipiLiu/MacAppCleaner/releases/latest")!
+    nonisolated static let tempDirectoryPrefix = "MacAppCleaner-Update-"
 
     private static let autoCheckEnabledKey = "MacAppCleaner.Update.AutoCheckEnabled"
-    private static let lastAutoCheckTimestampKey = "MacAppCleaner.Update.LastAutoCheckTimestamp"
-    private static let autoCheckIntervalSeconds: TimeInterval = 24 * 60 * 60
+    private static let skippedVersionKey = "MacAppCleaner.Update.SkippedVersion"
+    private static let autoCheckIntervalSeconds: TimeInterval = 2 * 60 * 60
 
     @Published var isChecking: Bool = false
     @Published var isUpdating: Bool = false
+    @Published var isPreDownloading: Bool = false
+    @Published var isReadyToRestart: Bool = false
     @Published var downloadProgress: Double = 0
     @Published var updateStageText: String? = nil
     @Published var lastStatusText: String? = nil
@@ -244,9 +256,17 @@ final class AppUpdateChecker: ObservableObject {
     @Published var autoCheckEnabled: Bool {
         didSet {
             UserDefaults.standard.set(autoCheckEnabled, forKey: Self.autoCheckEnabledKey)
+            if autoCheckEnabled {
+                ensurePeriodicTimerRunning()
+            } else {
+                periodicTimer?.invalidate()
+                periodicTimer = nil
+            }
         }
     }
 
+    private var stagedUpdate: StagedUpdateInfo? = nil
+    private var periodicTimer: Timer?
     private var hasScheduledLaunchCheck: Bool = false
 
     private init() {
@@ -255,6 +275,7 @@ final class AppUpdateChecker: ObservableObject {
         } else {
             self.autoCheckEnabled = UserDefaults.standard.bool(forKey: Self.autoCheckEnabledKey)
         }
+        Self.cleanupStaleUpdateDirectories()
         refreshSigningPersistenceStatusAsync()
     }
 
@@ -276,6 +297,24 @@ final class AppUpdateChecker: ObservableObject {
 
     var isRunningFromAppBundle: Bool {
         Bundle.main.bundleURL.pathExtension.lowercased() == "app"
+    }
+
+    var skippedVersion: String? {
+        UserDefaults.standard.string(forKey: Self.skippedVersionKey)?.nilIfEmpty
+    }
+
+    func skipVersion(_ version: String) {
+        let normalized = Self.normalizeVersionString(version)
+        UserDefaults.standard.set(normalized, forKey: Self.skippedVersionKey)
+        clearStagedUpdate(deleteFiles: true)
+        hasAvailableUpdate = false
+        availableUpdate = nil
+        updateStageText = nil
+        lastStatusText = "已跳过 v\(normalized)"
+    }
+
+    func clearSkippedVersion() {
+        UserDefaults.standard.removeObject(forKey: Self.skippedVersionKey)
     }
 
     func refreshSigningPersistenceStatusAsync() {
@@ -303,7 +342,36 @@ final class AppUpdateChecker: ObservableObject {
         }
     }
 
+    // MARK: - 启动清理过期临时暂存目录
+
+    nonisolated static func cleanupStaleUpdateDirectories(
+        in directory: URL = FileManager.default.temporaryDirectory
+    ) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        for entry in entries where entry.lastPathComponent.hasPrefix(tempDirectoryPrefix) {
+            try? fm.removeItem(at: entry)
+        }
+    }
+
     // MARK: - 纯函数安全校验与业务逻辑（供单元测试全覆盖验证）
+
+    nonisolated static func normalizeVersionString(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = SemanticVersion(parsing: trimmed) {
+            return parsed.displayString
+        }
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            return String(trimmed.dropFirst())
+        }
+        return trimmed
+    }
 
     /// 严格校验下载地址必须为 HTTPS 且位于 GitHub 官方资产域白名单内，阻断中间人或非官方跳链
     nonisolated static func isAllowedDownloadURL(_ url: URL) -> Bool {
@@ -396,6 +464,46 @@ final class AppUpdateChecker: ObservableObject {
             }
         }
         return nil
+    }
+
+    /// 挑选与 .zip 对应的 .zip.sha256 校验文件资产（必须通过 HTTPS + GitHub 域名白名单校验）
+    nonisolated static func pickAutoInstallSHA256URL(from assets: [GitHubReleaseAsset]?) -> URL? {
+        guard let assets, !assets.isEmpty else { return nil }
+        for asset in assets where asset.name.lowercased().hasSuffix(".zip.sha256") {
+            if let url = URL(string: asset.browserDownloadURL), isAllowedDownloadURL(url) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    /// 解析标准 `shasum -a 256` 格式（`<64-hex>  filename` 或纯 `<64-hex>`）并规范化为小写
+    nonisolated static func parseSHA256Checksum(from text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let firstToken = trimmed.split(whereSeparator: { $0.isWhitespace }).first else {
+            return nil
+        }
+        let hex = String(firstToken).lowercased()
+        guard hex.count == 64 else { return nil }
+        let isHex = hex.unicodeScalars.allSatisfy { scalar in
+            (scalar >= "0" && scalar <= "9") || (scalar >= "a" && scalar <= "f")
+        }
+        return isHex ? hex : nil
+    }
+
+    /// 使用系统原生 CryptoKit 分块流式计算文件 SHA-256（256 KB 块，低内存占用）
+    nonisolated static func computeFileSHA256(at fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 256 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     nonisolated static func pickPreferredDownloadURL(from assets: [GitHubReleaseAsset]?) -> URL? {
@@ -524,29 +632,40 @@ final class AppUpdateChecker: ObservableObject {
         """
     }
 
-    // MARK: - 自动静默检查（24 小时节流）
+    // MARK: - 启动 8 秒后静默检查 + 每 2 小时定时巡检 + 后台预下载暂存
 
     func scheduleAutomaticCheckIfNeeded() {
-        guard autoCheckEnabled, !hasScheduledLaunchCheck else { return }
+        guard !hasScheduledLaunchCheck else { return }
         hasScheduledLaunchCheck = true
+        guard autoCheckEnabled else { return }
 
-        let lastTs = UserDefaults.standard.double(forKey: Self.lastAutoCheckTimestampKey)
-        let now = Date().timeIntervalSince1970
-        guard (now - lastTs) >= Self.autoCheckIntervalSeconds else { return }
+        ensurePeriodicTimerRunning()
 
-        Task {
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            guard !Task.isCancelled, self.autoCheckEnabled else { return }
-            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastAutoCheckTimestampKey)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled, let self, self.autoCheckEnabled else { return }
             await self.performCheck(presentAlert: false)
         }
+    }
+
+    private func ensurePeriodicTimerRunning() {
+        guard periodicTimer == nil else { return }
+        let timer = Timer(timeInterval: Self.autoCheckIntervalSeconds, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.autoCheckEnabled else { return }
+                await self.performCheck(presentAlert: false)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        periodicTimer = timer
     }
 
     // MARK: - 手动检查更新
 
     func checkForUpdatesManually(presentAlert: Bool = true) {
         guard !isChecking, !isUpdating else { return }
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             await self.performCheck(presentAlert: presentAlert)
         }
     }
@@ -567,17 +686,24 @@ final class AppUpdateChecker: ObservableObject {
         }
 
         let currentVer = currentVersionString
-        let (outcome, zipURL) = await Self.fetchLatestRelease(currentVersion: currentVer)
+        let (outcome, zipURL, sha256URL) = await Self.fetchLatestRelease(currentVersion: currentVer)
         self.isChecking = false
 
         switch outcome {
         case .upToDate(let current, _):
+            clearStagedUpdate(deleteFiles: true)
             self.hasAvailableUpdate = false
             self.availableUpdate = nil
             if presentAlert {
                 self.lastStatusText = "已是最新 v\(current)"
             }
         case .updateAvailable(let current, let latest, let title, let releaseNotes, let releasePageURL, let directDownloadURL):
+            let normalizedLatest = Self.normalizeVersionString(latest)
+            // 静默巡检时尊重用户「跳过此版本」选择；手动检查仍展示新版本
+            if !presentAlert, let skipped = skippedVersion, skipped == normalizedLatest {
+                return
+            }
+
             let info = AvailableUpdateInfo(
                 currentVersion: current,
                 latestVersion: latest,
@@ -585,12 +711,31 @@ final class AppUpdateChecker: ObservableObject {
                 releaseNotes: releaseNotes,
                 releasePageURL: releasePageURL,
                 autoInstallZipURL: zipURL,
+                sha256DownloadURL: sha256URL,
                 directDownloadURL: directDownloadURL
             )
-            self.availableUpdate = info
-            self.hasAvailableUpdate = true
-            self.lastStatusText = "发现新版本 v\(latest)"
+
+            // 若已有同版本的预下载暂存包且文件完整存在，直接复用就绪态
+            if let existing = stagedUpdate,
+               existing.update.latestVersion == info.latestVersion,
+               FileManager.default.fileExists(atPath: existing.stagedAppURL.path) {
+                self.availableUpdate = info
+                self.hasAvailableUpdate = true
+                self.isReadyToRestart = true
+                self.lastStatusText = "v\(latest) 已就绪，可秒级重启更新"
+            } else {
+                clearStagedUpdate(deleteFiles: true)
+                self.availableUpdate = info
+                self.hasAvailableUpdate = true
+                self.lastStatusText = "发现新版本 v\(latest)"
+
+                // 静默检查发现新版本且支持自动安装时，在后台默默预下载、SHA-256 校验并暂存
+                if !presentAlert, info.autoInstallZipURL != nil, isRunningFromAppBundle {
+                    startSilentPreDownloadAndStage(info)
+                }
+            }
         case .noReleasePublished(let current, _):
+            clearStagedUpdate(deleteFiles: true)
             self.hasAvailableUpdate = false
             self.availableUpdate = nil
             if presentAlert {
@@ -612,12 +757,141 @@ final class AppUpdateChecker: ObservableObject {
         }
     }
 
-    // MARK: - 一键后台下载、防降级/同证书对齐、原子替换并自动重启
+    private func clearStagedUpdate(deleteFiles: Bool) {
+        if deleteFiles, let existing = stagedUpdate {
+            try? FileManager.default.removeItem(at: existing.stageRoot)
+        }
+        stagedUpdate = nil
+        isReadyToRestart = false
+    }
+
+    // MARK: - 后台静默预下载、SHA-256 校验、解压验签并暂存（零打扰，就绪后秒级重启）
+
+    private func startSilentPreDownloadAndStage(_ update: AvailableUpdateInfo) {
+        guard !isPreDownloading, !isUpdating,
+              let zipURL = update.autoInstallZipURL,
+              Self.isAllowedDownloadURL(zipURL),
+              isRunningFromAppBundle else {
+            return
+        }
+
+        isPreDownloading = true
+        let currentAppURL = Bundle.main.bundleURL
+        let userAgent = "MacAppCleaner/\(currentVersionString)"
+
+        Task { [weak self] in
+            guard let self else { return }
+            let stageRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(Self.tempDirectoryPrefix)\(UUID().uuidString)", isDirectory: true)
+
+            do {
+                try FileManager.default.createDirectory(
+                    at: stageRoot,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+                chmod(stageRoot.path, 0o700)
+
+                let zipDestination = stageRoot.appendingPathComponent("update.zip")
+                let delegate = ZipDownloadDelegate(destinationURL: zipDestination) { _ in }
+                _ = try await delegate.download(url: zipURL, userAgent: userAgent)
+
+                try await Self.verifySHA256IfAvailable(
+                    zipURL: zipDestination,
+                    sha256URL: update.sha256DownloadURL,
+                    userAgent: userAgent
+                )
+
+                let stagedAppURL = try await Task.detached(priority: .utility) {
+                    try Self.extractVerifyAndAlignSignature(
+                        zipURL: zipDestination,
+                        stageRoot: stageRoot,
+                        runningAppURL: currentAppURL
+                    )
+                }.value
+
+                // 暂存完成后删除原始 .zip 节省磁盘空间，仅保留已验签对齐的 .app
+                try? FileManager.default.removeItem(at: zipDestination)
+
+                // 若期间用户跳过了此版本，立即丢弃暂存
+                if let skipped = self.skippedVersion, skipped == Self.normalizeVersionString(update.latestVersion) {
+                    try? FileManager.default.removeItem(at: stageRoot)
+                    self.isPreDownloading = false
+                    return
+                }
+
+                self.stagedUpdate = StagedUpdateInfo(
+                    update: update,
+                    stagedAppURL: stagedAppURL,
+                    stageRoot: stageRoot
+                )
+                self.isPreDownloading = false
+                self.isReadyToRestart = true
+                self.lastStatusText = "v\(update.latestVersion) 已就绪，可秒级重启更新"
+            } catch {
+                // 静默预下载失败不弹窗打扰用户，保留普通“下载并重启更新”入口并清理临时目录
+                try? FileManager.default.removeItem(at: stageRoot)
+                self.isPreDownloading = false
+            }
+        }
+    }
+
+    // MARK: - 秒级应用已暂存更新 / 或立即前台下载并重启更新
+
+    func applyStagedUpdateOrDownload(_ update: AvailableUpdateInfo) {
+        guard !isUpdating else { return }
+
+        // 防止中断正在执行的磁盘清理或卸载操作
+        if AppViewModel.shared?.isExecutingCleanup == true {
+            presentBusyCleanupGuardAlert()
+            return
+        }
+
+        // 快速路径：后台已预下载并暂存同版本，先做替换前二次验签（封堵本地暂存目录篡改窗口），随后 < 1s 秒级重启
+        if let staged = stagedUpdate,
+           staged.update.latestVersion == update.latestVersion,
+           FileManager.default.fileExists(atPath: staged.stagedAppURL.path),
+           isRunningFromAppBundle {
+            isUpdating = true
+            downloadProgress = 1.0
+            updateStageText = "正在复核安装包签名并重启…"
+            lastStatusText = "即将重启更新…"
+
+            let currentAppURL = Bundle.main.bundleURL
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try Self.reverifyStagedAppBeforeSwap(
+                            stagedAppURL: staged.stagedAppURL,
+                            runningAppURL: currentAppURL
+                        )
+                    }.value
+
+                    try Self.launchDetachedSwapAndTerminate(
+                        stagedAppURL: staged.stagedAppURL,
+                        targetAppURL: currentAppURL,
+                        cleanupRootDir: staged.stageRoot
+                    )
+                } catch {
+                    self.clearStagedUpdate(deleteFiles: true)
+                    self.isUpdating = false
+                    self.downloadProgress = 0
+                    self.updateStageText = nil
+                    self.lastStatusText = "暂存校验失败，点击重新下载"
+                    self.presentInstallErrorAlert(error: error, fallbackURL: update.releasePageURL)
+                }
+            }
+            return
+        }
+
+        // 标准路径：尚未预下载，执行前台高速下载 + SHA-256 + 验签对齐 + 重启更新
+        downloadAndInstallUpdate(update)
+    }
 
     func downloadAndInstallUpdate(_ update: AvailableUpdateInfo) {
         guard !isUpdating else { return }
 
-        // 防止中断正在执行的磁盘清理或卸载操作
         if AppViewModel.shared?.isExecutingCleanup == true {
             presentBusyCleanupGuardAlert()
             return
@@ -630,6 +904,7 @@ final class AppUpdateChecker: ObservableObject {
             return
         }
 
+        clearStagedUpdate(deleteFiles: true)
         isUpdating = true
         downloadProgress = 0
         updateStageText = "正在下载 v\(update.latestVersion)…"
@@ -641,7 +916,7 @@ final class AppUpdateChecker: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let stageRoot = FileManager.default.temporaryDirectory
-                .appendingPathComponent("MacAppCleaner-Update-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent("\(Self.tempDirectoryPrefix)\(UUID().uuidString)", isDirectory: true)
 
             do {
                 try FileManager.default.createDirectory(
@@ -664,6 +939,16 @@ final class AppUpdateChecker: ObservableObject {
 
                 _ = try await delegate.download(url: zipURL, userAgent: userAgent)
 
+                if update.sha256DownloadURL != nil {
+                    self.updateStageText = "正在校验 SHA-256 完整性…"
+                    self.lastStatusText = "正在校验完整性…"
+                }
+                try await Self.verifySHA256IfAvailable(
+                    zipURL: zipDestination,
+                    sha256URL: update.sha256DownloadURL,
+                    userAgent: userAgent
+                )
+
                 self.updateStageText = "正在解压并校验代码签名…"
                 self.lastStatusText = "正在校验安装包…"
 
@@ -674,6 +959,8 @@ final class AppUpdateChecker: ObservableObject {
                         runningAppURL: currentAppURL
                     )
                 }.value
+
+                try? FileManager.default.removeItem(at: zipDestination)
 
                 self.updateStageText = "校验通过，正在重启并应用更新…"
                 self.lastStatusText = "即将重启更新…"
@@ -692,6 +979,72 @@ final class AppUpdateChecker: ObservableObject {
                 self.lastStatusText = "自动更新失败，点击重试"
                 self.presentInstallErrorAlert(error: error, fallbackURL: update.releasePageURL)
             }
+        }
+    }
+
+    /// 当 Release 附带 `.zip.sha256` 资产时，强制下载并执行 CryptoKit SHA-256 完整性比对（Fail-Closed）
+    private nonisolated static func verifySHA256IfAvailable(
+        zipURL: URL,
+        sha256URL: URL?,
+        userAgent: String
+    ) async throws {
+        guard let sha256URL else { return }
+        guard isAllowedDownloadURL(sha256URL) else {
+            throw UpdateInstallError.checksumMismatch("校验文件下载地址不在官方白名单内，已拦截安装")
+        }
+
+        var request = URLRequest(url: sha256URL)
+        request.timeoutInterval = 20
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw UpdateInstallError.checksumMismatch("下载 SHA-256 校验文件失败（HTTP \(status)），已中止安装")
+        }
+        guard let text = String(data: data, encoding: .utf8),
+              let expectedHash = parseSHA256Checksum(from: text) else {
+            throw UpdateInstallError.checksumMismatch("SHA-256 校验文件格式异常，已中止安装")
+        }
+
+        let actualHash = try await Task.detached(priority: .userInitiated) {
+            try computeFileSHA256(at: zipURL)
+        }.value
+
+        guard actualHash == expectedHash else {
+            throw UpdateInstallError.checksumMismatch("安装包 SHA-256 完整性校验不匹配，可能已损坏或被篡改，已中止安装")
+        }
+    }
+
+    /// 替换前二次验签：封堵后台预下载完成后、用户点击重启前的本地暂存目录篡改窗口
+    private nonisolated static func reverifyStagedAppBeforeSwap(
+        stagedAppURL: URL,
+        runningAppURL: URL
+    ) throws {
+        let infoPlistURL = stagedAppURL.appendingPathComponent("Contents/Info.plist")
+        guard let plistData = try? Data(contentsOf: infoPlistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+              let bundleID = plist["CFBundleIdentifier"] as? String,
+              bundleID == expectedBundleIdentifier else {
+            throw UpdateInstallError.invalidBundle("暂存安装包 Bundle Identifier 校验异常，已拦截替换")
+        }
+
+        let runningInfo = runTool("/usr/bin/codesign", arguments: ["-dvv", runningAppURL.path])
+        let stagedInfo = runTool("/usr/bin/codesign", arguments: ["-dvv", stagedAppURL.path])
+        let runningAuthority = parseSigningAuthority(from: runningInfo.stderr + "\n" + runningInfo.stdout)
+        let stagedAuthority = parseSigningAuthority(from: stagedInfo.stderr + "\n" + stagedInfo.stdout)
+
+        if case .reject(let reason) = validateSigningTransition(
+            runningAuthority: runningAuthority,
+            stagedAuthority: stagedAuthority
+        ) {
+            throw UpdateInstallError.signatureMismatch(reason)
+        }
+
+        let verify = runTool("/usr/bin/codesign", arguments: ["--verify", "--deep", "--strict", stagedAppURL.path])
+        guard verify.exitCode == 0 else {
+            throw UpdateInstallError.signatureMismatch("暂存安装包替换前签名复核失败：\(verify.stderr)")
         }
     }
 
@@ -818,7 +1171,7 @@ final class AppUpdateChecker: ObservableObject {
 
     // MARK: - 网络请求与系统弹窗
 
-    private nonisolated static func fetchLatestRelease(currentVersion: String) async -> (UpdateCheckOutcome, URL?) {
+    private nonisolated static func fetchLatestRelease(currentVersion: String) async -> (UpdateCheckOutcome, URL?, URL?) {
         var request = URLRequest(url: latestReleaseAPIURL)
         request.timeoutInterval = 12
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -834,12 +1187,13 @@ final class AppUpdateChecker: ObservableObject {
                         message: "未收到有效的网络响应，请稍后重试。",
                         releasesPageURL: releasesPageURL
                     ),
+                    nil,
                     nil
                 )
             }
 
             if http.statusCode == 404 {
-                return (.noReleasePublished(current: currentVersion, releasesPageURL: releasesPageURL), nil)
+                return (.noReleasePublished(current: currentVersion, releasesPageURL: releasesPageURL), nil, nil)
             }
             if http.statusCode == 403 {
                 return (
@@ -848,6 +1202,7 @@ final class AppUpdateChecker: ObservableObject {
                         message: "GitHub API 暂时限流，你可以直接打开发布页查看最新版本。",
                         releasesPageURL: releasesPageURL
                     ),
+                    nil,
                     nil
                 )
             }
@@ -858,6 +1213,7 @@ final class AppUpdateChecker: ObservableObject {
                         message: "更新服务器返回状态码 \(http.statusCode)，请稍后重试。",
                         releasesPageURL: releasesPageURL
                     ),
+                    nil,
                     nil
                 )
             }
@@ -865,7 +1221,8 @@ final class AppUpdateChecker: ObservableObject {
             let payload = try JSONDecoder().decode(GitHubReleasePayload.self, from: data)
             let outcome = evaluateRelease(currentVersion: currentVersion, payload: payload)
             let zipURL = pickAutoInstallZipURL(from: payload.assets)
-            return (outcome, zipURL)
+            let sha256URL = pickAutoInstallSHA256URL(from: payload.assets)
+            return (outcome, zipURL, sha256URL)
         } catch {
             return (
                 .failed(
@@ -873,6 +1230,7 @@ final class AppUpdateChecker: ObservableObject {
                     message: "无法连接 GitHub 检查更新（\(error.localizedDescription)）。",
                     releasesPageURL: releasesPageURL
                 ),
+                nil,
                 nil
             )
         }
@@ -882,33 +1240,50 @@ final class AppUpdateChecker: ObservableObject {
         NSApplication.shared.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = "发现新版本 \(update.title)"
 
         let canAutoInstall = (update.autoInstallZipURL != nil && isRunningFromAppBundle)
-        let hint = canAutoInstall
-            ? "点击「下载并重启更新」后将自动下载、校验签名、替换应用并重新启动，无需手动拖拽安装。"
-            : "点击前往 GitHub Releases 下载最新安装包。"
+        let isStagedReady = canAutoInstall
+            && isReadyToRestart
+            && stagedUpdate?.update.latestVersion == update.latestVersion
+
+        alert.messageText = isStagedReady
+            ? "新版本 \(update.title) 已就绪"
+            : "发现新版本 \(update.title)"
+
+        let hint: String
+        if isStagedReady {
+            hint = "新版本已在后台完成下载、SHA-256 与代码签名校验，点击「立即重启更新」即可在 1 秒内完成升级并重启。"
+        } else if canAutoInstall {
+            hint = "点击「下载并重启更新」后将自动下载、校验完整性与签名、替换应用并重新启动，无需手动拖拽安装。"
+        } else {
+            hint = "点击前往 GitHub Releases 下载最新安装包。"
+        }
 
         alert.informativeText = "当前版本：v\(update.currentVersion)  →  最新版本：v\(update.latestVersion)\n\(hint)\n\n\(update.releaseNotes)"
 
         if canAutoInstall {
-            alert.addButton(withTitle: "下载并重启更新")
-            alert.addButton(withTitle: "查看发布说明")
+            alert.addButton(withTitle: isStagedReady ? "立即重启更新" : "下载并重启更新")
             alert.addButton(withTitle: "稍后")
+            alert.addButton(withTitle: "跳过此版本")
         } else {
             alert.addButton(withTitle: "前往下载")
             alert.addButton(withTitle: "稍后")
+            alert.addButton(withTitle: "跳过此版本")
         }
 
         let response = alert.runModal()
         if canAutoInstall {
             if response == .alertFirstButtonReturn {
-                downloadAndInstallUpdate(update)
-            } else if response == .alertSecondButtonReturn {
-                NSWorkspace.shared.open(update.releasePageURL)
+                applyStagedUpdateOrDownload(update)
+            } else if response == .alertThirdButtonReturn {
+                skipVersion(update.latestVersion)
             }
-        } else if response == .alertFirstButtonReturn {
-            NSWorkspace.shared.open(update.directDownloadURL ?? update.releasePageURL)
+        } else {
+            if response == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(update.directDownloadURL ?? update.releasePageURL)
+            } else if response == .alertThirdButtonReturn {
+                skipVersion(update.latestVersion)
+            }
         }
     }
 
@@ -1016,6 +1391,7 @@ final class AppUpdateChecker: ObservableObject {
 
 private enum UpdateInstallError: LocalizedError {
     case downloadHTTPStatus(Int)
+    case checksumMismatch(String)
     case extractionFailed(String)
     case invalidBundle(String)
     case signatureMismatch(String)
@@ -1024,6 +1400,7 @@ private enum UpdateInstallError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .downloadHTTPStatus(let code): return "下载更新包失败（服务器返回 HTTP \(code)）"
+        case .checksumMismatch(let msg): return msg
         case .extractionFailed(let msg): return "解压更新包失败：\(msg)"
         case .invalidBundle(let msg): return msg
         case .signatureMismatch(let msg): return msg

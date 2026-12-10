@@ -914,7 +914,11 @@ private struct SidebarBottomStatusPod: View {
 
                 Text(updateChecker.updateStageText ?? updateChecker.formattedVersionLabel)
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(updateChecker.isUpdating ? AppTheme.brand : AppTheme.textTertiary)
+                    .foregroundStyle(
+                        updateChecker.isReadyToRestart
+                            ? AppTheme.sage
+                            : (updateChecker.isUpdating ? AppTheme.brand : AppTheme.textTertiary)
+                    )
                     .lineLimit(1)
                     .help(updateChecker.signingStatus.tooltip)
 
@@ -924,16 +928,18 @@ private struct SidebarBottomStatusPod: View {
                     Button {
                         updateChecker.presentAvailableUpdatePrompt()
                     } label: {
-                        Text("重启更新 v\(update.latestVersion)")
+                        Text(updateChecker.isReadyToRestart ? "立即重启 v\(update.latestVersion)" : "重启更新 v\(update.latestVersion)")
                             .font(.system(size: 10, weight: .semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
                             .foregroundStyle(.white)
-                            .background(AppTheme.brand)
+                            .background(updateChecker.isReadyToRestart ? AppTheme.sage : AppTheme.brand)
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help("发现新版本 v\(update.latestVersion)，点击自动下载并重启更新")
+                    .help(updateChecker.isReadyToRestart
+                          ? "新版本 v\(update.latestVersion) 已在后台下载并验签就绪，点击 1 秒完成重启更新"
+                          : "发现新版本 v\(update.latestVersion)，点击自动下载并重启更新")
                 } else {
                     Button {
                         updateChecker.checkForUpdatesManually(presentAlert: true)

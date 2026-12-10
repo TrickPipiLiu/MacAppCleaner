@@ -551,5 +551,42 @@ struct Phase5UIUXUpgradeSuite {
         #expect(!cleaned.contains("###"))
         #expect(!cleaned.contains("**"))
     }
-}
 
+    @Test("AppUpdateChecker CryptoKit SHA-256 校验解析、流式计算、资产筛选与残留清理")
+    func updateCheckerSHA256AndStaleCleanup() throws {
+        // 1. 解析 shasum -a 256 标准输出与非法输入拦截
+        let validHex = "a3f5c8e90123456789abcdef0123456789abcdef0123456789abcdef01234567"
+        #expect(AppUpdateChecker.parseSHA256Checksum(from: "\(validHex.uppercased())  MacAppCleaner-v1.5.0.zip\n") == validHex)
+        #expect(AppUpdateChecker.parseSHA256Checksum(from: validHex) == validHex)
+        #expect(AppUpdateChecker.parseSHA256Checksum(from: "too-short") == nil)
+        #expect(AppUpdateChecker.parseSHA256Checksum(from: String(repeating: "z", count: 64)) == nil)
+
+        // 2. 流式计算真实临时文件 SHA-256（与已知 "hello" 的标准 SHA-256 精确匹配）
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacAppCleaner-Test-SHA-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let sampleFile = tempRoot.appendingPathComponent("hello.bin")
+        try Data("hello".utf8).write(to: sampleFile)
+        let computed = try AppUpdateChecker.computeFileSHA256(at: sampleFile)
+        #expect(computed == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+
+        // 3. .zip.sha256 资产白名单筛选
+        let assets = [
+            GitHubReleaseAsset(name: "evil.zip.sha256", browserDownloadURL: "https://evil.example.com/evil.zip.sha256"),
+            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.zip.sha256", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner-v1.5.0.zip.sha256")
+        ]
+        #expect(AppUpdateChecker.pickAutoInstallSHA256URL(from: assets)?.absoluteString == "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner-v1.5.0.zip.sha256")
+
+        // 4. 启动残留临时更新目录清理（仅清理前缀匹配目录，绝不误删其他目录）
+        let staleDir = tempRoot.appendingPathComponent("\(AppUpdateChecker.tempDirectoryPrefix)stale-1", isDirectory: true)
+        let unrelatedDir = tempRoot.appendingPathComponent("OtherApp-Keep", isDirectory: true)
+        try FileManager.default.createDirectory(at: staleDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: unrelatedDir, withIntermediateDirectories: true)
+
+        AppUpdateChecker.cleanupStaleUpdateDirectories(in: tempRoot)
+        #expect(!FileManager.default.fileExists(atPath: staleDir.path))
+        #expect(FileManager.default.fileExists(atPath: unrelatedDir.path))
+    }
+}

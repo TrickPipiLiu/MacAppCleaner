@@ -8,18 +8,51 @@ APP_NAME="MacAppCleaner"
 DIST_DIR="$ROOT_DIR/dist"
 FINAL_APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 
-# 可选环境变量：
-# 1. 若配置了付费 Apple Developer ID Application 证书名称，自动启用 Hardened Runtime + Apple 时间戳正式签名（供公证零弹窗分发）
-# 2. 若未显式配置，优先自动探测本机钥匙串中的自签名代码签名证书 "MacAppCleaner Local"（免付费开发者账号即可永久保留本机 TCC 权限）
-# 3. 均不存在时回退 Ad-hoc 临时签名 "-"
+# 多级稳定证书自动探测（优先级：显式环境变量 → Developer ID → Apple Development → 本地自签 MacAppCleaner 证书 → Ad-hoc "-"）
+# 只要命中任意稳定证书，后续本地构建或应用内重启更新均可永久保留 macOS TCC 隐私权限，无需重复授权！
 DEFAULT_LOCAL_CERT="MacAppCleaner Local"
-if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
-  SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY"
-elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$DEFAULT_LOCAL_CERT\""; then
-  SIGN_IDENTITY="$DEFAULT_LOCAL_CERT"
-else
-  SIGN_IDENTITY="-"
-fi
+SIGN_IDENTITY="-"
+SIGN_DISPLAY_NAME="Ad-hoc 临时签名"
+SIGN_IS_APPLE_OFFICIAL=false
+
+resolve_signing_identity() {
+  if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+    SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY"
+    SIGN_DISPLAY_NAME="$APPLE_SIGNING_IDENTITY"
+    if [[ "$SIGN_IDENTITY" == Developer\ ID\ Application:* ]] || [[ "$SIGN_IDENTITY" == Apple\ Distribution:* ]]; then
+      SIGN_IS_APPLE_OFFICIAL=true
+    fi
+    return
+  fi
+
+  local identities
+  identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+
+  local hash=""
+  hash="$(echo "$identities" | awk '/"Developer ID Application:/ {print $2; exit}')"
+  if [[ -n "$hash" ]]; then
+    SIGN_IDENTITY="$hash"
+    SIGN_DISPLAY_NAME="$(echo "$identities" | awk -F'"' '/"Developer ID Application:/ {print $2; exit}')"
+    SIGN_IS_APPLE_OFFICIAL=true
+    return
+  fi
+
+  hash="$(echo "$identities" | awk '/"Apple Development:/ {print $2; exit}')"
+  if [[ -n "$hash" ]]; then
+    SIGN_IDENTITY="$hash"
+    SIGN_DISPLAY_NAME="$(echo "$identities" | awk -F'"' '/"Apple Development:/ {print $2; exit}')"
+    return
+  fi
+
+  hash="$(echo "$identities" | awk '/"MacAppCleaner/ {print $2; exit}')"
+  if [[ -n "$hash" ]]; then
+    SIGN_IDENTITY="$hash"
+    SIGN_DISPLAY_NAME="$(echo "$identities" | awk -F'"' '/"MacAppCleaner/ {print $2; exit}')"
+    return
+  fi
+}
+
+resolve_signing_identity
 UNIVERSAL_BUILD=true
 PACKAGE_ZIP=false
 
@@ -98,14 +131,17 @@ swift -module-cache-path "$MODULE_CACHE" "$ROOT_DIR/scripts/generate_icon.swift"
 echo "[4/4] 执行代码签名并原子替换输出产物..."
 xattr -cr "$STAGE_APP" 2>/dev/null || true
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
-  echo "   使用 Ad-hoc 临时签名（提示：在钥匙串创建名为 \"$DEFAULT_LOCAL_CERT\" 的自签名代码签名证书后，后续更新将自动免重授隐私权限）"
+  echo "   使用 Ad-hoc 临时签名（提示：登录 Xcode 生成 Apple Development 证书，或在钥匙串创建 \"$DEFAULT_LOCAL_CERT\" 后即可永久免重授权限）"
   codesign --force --deep --sign - "$STAGE_APP"
-elif [[ "$SIGN_IDENTITY" == Developer\ ID\ Application:* ]] || [[ "$SIGN_IDENTITY" == Apple\ Development:* ]] || [[ "$SIGN_IDENTITY" == Apple\ Distribution:* ]]; then
-  echo "   使用 Apple 官方证书正式签名 (Hardened Runtime + Timestamp): $SIGN_IDENTITY"
+elif [[ "$SIGN_IS_APPLE_OFFICIAL" == "true" ]]; then
+  echo "   使用 Apple 官方发布证书正式签名 (Hardened Runtime + Timestamp): $SIGN_DISPLAY_NAME"
   codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$STAGE_APP"
 else
-  echo "   使用本地自签名代码签名证书签名 (本机更新永久保留隐私权限): $SIGN_IDENTITY"
-  codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$STAGE_APP"
+  echo "   使用稳定代码签名证书签名 (本机更新永久保留隐私权限): $SIGN_DISPLAY_NAME"
+  if ! codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$STAGE_APP"; then
+    echo "   ⚠️ 稳定证书签名失败，回退至 Ad-hoc 临时签名" >&2
+    codesign --force --deep --sign - "$STAGE_APP"
+  fi
 fi
 
 rm -rf "$FINAL_APP_BUNDLE"
@@ -120,7 +156,11 @@ echo "✅ 打包完成：$FINAL_APP_BUNDLE"
 if [[ "$PACKAGE_ZIP" == "true" ]]; then
   APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$FINAL_APP_BUNDLE/Contents/Info.plist" 2>/dev/null || echo 'dev')"
   ZIP_OUTPUT="$DIST_DIR/${APP_NAME}-v${APP_VERSION}.zip"
-  rm -f "$ZIP_OUTPUT"
+  SHA_OUTPUT="${ZIP_OUTPUT}.sha256"
+  rm -f "$ZIP_OUTPUT" "$SHA_OUTPUT"
   /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$FINAL_APP_BUNDLE" "$ZIP_OUTPUT"
-  echo "✅ 更新压缩包已生成（可直接上传至 GitHub Release 供应用内一键重启更新）：$ZIP_OUTPUT"
+  (cd "$DIST_DIR" && /usr/bin/shasum -a 256 "$(basename "$ZIP_OUTPUT")" > "$(basename "$SHA_OUTPUT")")
+  echo "✅ 更新压缩包已生成：$ZIP_OUTPUT"
+  echo "✅ SHA-256 校验文件已生成：$SHA_OUTPUT"
+  echo "   SHA-256: $(cat "$SHA_OUTPUT")"
 fi
