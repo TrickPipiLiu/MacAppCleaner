@@ -877,36 +877,46 @@ private struct SidebarBottomStatusPod: View {
             }
             .buttonStyle(.plain)
 
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(watcher.isMonitoring ? AppTheme.sage : AppTheme.ochre)
-                    .frame(width: 6.5, height: 6.5)
-                Text(watcher.isMonitoring ? "废纸篓监听运行中" : "废纸篓监听已暂停")
-                    .font(.system(size: 11))
-                    .foregroundStyle(AppTheme.textSecondary)
-                Spacer()
-            }
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(watcher.isMonitoring ? AppTheme.sage : AppTheme.ochre)
+                        .frame(width: 6, height: 6)
+                    Text(watcher.isMonitoring ? "废纸篓守护中" : "监听已暂停")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
 
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(loginItemManager.autoStartState == .enabled ? AppTheme.sage : AppTheme.textTertiary.opacity(0.5))
-                    .frame(width: 6.5, height: 6.5)
-                Text(loginItemManager.autoStartState.statusText)
-                    .font(.system(size: 11))
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .lineLimit(1)
-                Spacer()
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(loginItemManager.autoStartState == .enabled ? AppTheme.sage : AppTheme.textTertiary.opacity(0.5))
+                        .frame(width: 6, height: 6)
+                    Text(loginItemManager.autoStartState == .enabled ? "开机自启" : "未自启")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                .help(loginItemManager.autoStartState.statusText)
             }
 
             Rectangle()
                 .fill(AppTheme.dividerLine)
                 .frame(height: 1)
 
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: updateChecker.signingStatus.isPersistent ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(updateChecker.signingStatus.isPersistent ? AppTheme.sage : AppTheme.ochre)
+                    .help(updateChecker.signingStatus.tooltip)
+
                 Text(updateChecker.updateStageText ?? updateChecker.formattedVersionLabel)
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
                     .foregroundStyle(updateChecker.isUpdating ? AppTheme.brand : AppTheme.textTertiary)
                     .lineLimit(1)
+                    .help(updateChecker.signingStatus.tooltip)
 
                 Spacer(minLength: 4)
 

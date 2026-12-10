@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Darwin
 
 /// 轻量语义化版本解析与比对（支持 v1.4.0 / 1.4 / 1.4.0-beta.1 等常见 GitHub Tag 格式）
 struct SemanticVersion: Comparable, Equatable {
@@ -95,7 +96,55 @@ enum UpdateCheckOutcome: Equatable {
     case failed(current: String, message: String, releasesPageURL: URL)
 }
 
-/// 高速下载委托：利用系统原生 URLSessionDownloadTask 满速下载 .zip 并实时回传进度
+/// 签名迁移安全裁决（严禁高信任官方证书向 Ad-hoc 或陌生证书降级）
+enum SigningTransitionDecision: Equatable {
+    case keepAsIs
+    case resignWithLocalAuthority(String)
+    case reject(reason: String)
+}
+
+/// 当前应用代码签名持久度（用于向用户直观展示“更新是否免重授隐私权限”）
+enum AppSigningPersistenceStatus: Equatable {
+    case unknown
+    case developerID(String)
+    case persistentLocal(String)
+    case adHoc
+    case nonBundle
+
+    var badgeText: String {
+        switch self {
+        case .unknown:          return "签名检测中"
+        case .developerID:      return "官方签名 · 免重授"
+        case .persistentLocal:  return "持久签名 · 免重授"
+        case .adHoc:            return "临时签名 · 更新需重授"
+        case .nonBundle:        return "开发调试运行"
+        }
+    }
+
+    var isPersistent: Bool {
+        switch self {
+        case .developerID, .persistentLocal: return true
+        default: return false
+        }
+    }
+
+    var tooltip: String {
+        switch self {
+        case .developerID(let cert):
+            return "当前应用由官方开发者证书「\(cert)」签名，后续更新永久保留系统隐私权限。"
+        case .persistentLocal(let cert):
+            return "当前应用由本机自签名证书「\(cert)」签名，后续本地构建或应用内重启更新均永久免重授权限。"
+        case .adHoc:
+            return "当前为 Ad-hoc 临时签名。在「钥匙串访问」创建名为 MacAppCleaner Local 的自签名代码签名证书并重新打包一次后，后续更新即可永久免重授权限。"
+        case .nonBundle:
+            return "当前以命令行二进制直接运行，非 .app 安装包环境。"
+        case .unknown:
+            return "正在检测当前应用的代码签名状态。"
+        }
+    }
+}
+
+/// 高速下载委托：利用系统原生 URLSessionDownloadTask 满速下载 .zip，校验 HTTP 状态码并实时回传进度
 private final class ZipDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let onProgress: @Sendable (Double) -> Void
     private let lock = NSLock()
@@ -147,6 +196,10 @@ private final class ZipDownloadDelegate: NSObject, URLSessionDownloadDelegate, @
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            resumeOnce(.failure(UpdateInstallError.downloadHTTPStatus(http.statusCode)))
+            return
+        }
         do {
             let fm = FileManager.default
             if fm.fileExists(atPath: destinationURL.path) {
@@ -187,6 +240,7 @@ final class AppUpdateChecker: ObservableObject {
     @Published var lastStatusText: String? = nil
     @Published var hasAvailableUpdate: Bool = false
     @Published var availableUpdate: AvailableUpdateInfo? = nil
+    @Published var signingStatus: AppSigningPersistenceStatus = .unknown
     @Published var autoCheckEnabled: Bool {
         didSet {
             UserDefaults.standard.set(autoCheckEnabled, forKey: Self.autoCheckEnabledKey)
@@ -201,6 +255,7 @@ final class AppUpdateChecker: ObservableObject {
         } else {
             self.autoCheckEnabled = UserDefaults.standard.bool(forKey: Self.autoCheckEnabledKey)
         }
+        refreshSigningPersistenceStatusAsync()
     }
 
     var currentVersionString: String {
@@ -223,14 +278,80 @@ final class AppUpdateChecker: ObservableObject {
         Bundle.main.bundleURL.pathExtension.lowercased() == "app"
     }
 
-    // MARK: - 纯函数逻辑（供单元测试全覆盖验证）
+    func refreshSigningPersistenceStatusAsync() {
+        guard isRunningFromAppBundle else {
+            signingStatus = .nonBundle
+            return
+        }
+        let bundlePath = Bundle.main.bundleURL.path
+        Task.detached(priority: .utility) {
+            let info = Self.runTool("/usr/bin/codesign", arguments: ["-dvv", bundlePath])
+            let authority = Self.parseSigningAuthority(from: info.stderr + "\n" + info.stdout)
+            let resolved: AppSigningPersistenceStatus
+            if let authority {
+                if Self.isAppleOfficialAuthority(authority) {
+                    resolved = .developerID(authority)
+                } else {
+                    resolved = .persistentLocal(authority)
+                }
+            } else {
+                resolved = .adHoc
+            }
+            await MainActor.run {
+                AppUpdateChecker.shared.signingStatus = resolved
+            }
+        }
+    }
+
+    // MARK: - 纯函数安全校验与业务逻辑（供单元测试全覆盖验证）
+
+    /// 严格校验下载地址必须为 HTTPS 且位于 GitHub 官方资产域白名单内，阻断中间人或非官方跳链
+    nonisolated static func isAllowedDownloadURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        if host == "github.com" || host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com" {
+            return true
+        }
+        return host.hasSuffix(".githubusercontent.com")
+    }
+
+    nonisolated static func isAppleOfficialAuthority(_ authority: String) -> Bool {
+        authority.hasPrefix("Developer ID Application:")
+            || authority.hasPrefix("Apple Distribution:")
+            || authority.hasPrefix("Apple Development:")
+    }
+
+    /// 裁决更新包签名过渡策略：
+    /// 1. 若当前应用为官方 Apple / Developer ID 签名，严禁被 Ad-hoc 或其他开发者证书降级覆盖；
+    /// 2. 若当前应用为本机自签名证书（如 MacAppCleaner Local），且新包身份不同，指示更新器沿用本机同一证书重签以永久保留 TCC 权限；
+    /// 3. 同证书或当前为 Ad-hoc 时直接保留新包签名。
+    nonisolated static func validateSigningTransition(
+        runningAuthority: String?,
+        stagedAuthority: String?
+    ) -> SigningTransitionDecision {
+        guard let runningAuthority, !runningAuthority.isEmpty else {
+            return .keepAsIs
+        }
+        if runningAuthority == stagedAuthority {
+            return .keepAsIs
+        }
+        if isAppleOfficialAuthority(runningAuthority) {
+            let stagedDesc = stagedAuthority ?? "Ad-hoc 临时签名"
+            return .reject(reason: "安全拦截：当前应用由「\(runningAuthority)」签名，禁止降级或替换为「\(stagedDesc)」的安装包。")
+        }
+        return .resignWithLocalAuthority(runningAuthority)
+    }
 
     nonisolated static func evaluateRelease(
         currentVersion: String,
         payload: GitHubReleasePayload,
         fallbackReleasesURL: URL = releasesPageURL
     ) -> UpdateCheckOutcome {
-        let releaseURL = URL(string: payload.htmlURL) ?? fallbackReleasesURL
+        let candidateReleaseURL = URL(string: payload.htmlURL)
+        let releaseURL = (candidateReleaseURL.map { isAllowedDownloadURL($0) } == true ? candidateReleaseURL : nil) ?? fallbackReleasesURL
         let cleanLatest = payload.tagName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard let localSemVer = SemanticVersion(parsing: currentVersion),
@@ -266,34 +387,63 @@ final class AppUpdateChecker: ObservableObject {
         }
     }
 
-    /// 应用内自更新专用：优先挑选 .zip 资产（ditto 打包保留完整签名与符号链接）
+    /// 应用内自更新专用：优先挑选通过 HTTPS + GitHub 域名白名单校验的 .zip 资产
     nonisolated static func pickAutoInstallZipURL(from assets: [GitHubReleaseAsset]?) -> URL? {
         guard let assets, !assets.isEmpty else { return nil }
-        let zipAsset = assets.first { $0.name.lowercased().hasSuffix(".zip") }
-        guard let rawURL = zipAsset?.browserDownloadURL else { return nil }
-        return URL(string: rawURL)
+        for asset in assets where asset.name.lowercased().hasSuffix(".zip") {
+            if let url = URL(string: asset.browserDownloadURL), isAllowedDownloadURL(url) {
+                return url
+            }
+        }
+        return nil
     }
 
     nonisolated static func pickPreferredDownloadURL(from assets: [GitHubReleaseAsset]?) -> URL? {
         guard let assets, !assets.isEmpty else { return nil }
-        let preferred = assets.first {
-            let lower = $0.name.lowercased()
-            return lower.hasSuffix(".zip") || lower.hasSuffix(".dmg")
+        for asset in assets {
+            let lower = asset.name.lowercased()
+            if (lower.hasSuffix(".zip") || lower.hasSuffix(".dmg")),
+               let url = URL(string: asset.browserDownloadURL),
+               isAllowedDownloadURL(url) {
+                return url
+            }
         }
-        guard let rawURL = preferred?.browserDownloadURL else { return nil }
-        return URL(string: rawURL)
+        return nil
     }
 
+    /// 清洗 GitHub Release Markdown 常见标记（###、**、`、-），让原生弹窗中的更新日志清晰易读
     nonisolated static func summarizeReleaseNotes(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return "前往 GitHub Releases 查看完整更新日志。"
         }
-        if trimmed.count <= 480 {
-            return trimmed
+
+        let cleanedLines: [String] = trimmed
+            .components(separatedBy: .newlines)
+            .map { rawLine in
+                var line = rawLine.trimmingCharacters(in: .whitespaces)
+                while line.hasPrefix("#") {
+                    line.removeFirst()
+                }
+                line = line.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("- ") || line.hasPrefix("* ") {
+                    line = "• " + String(line.dropFirst(2))
+                }
+                line = line.replacingOccurrences(of: "**", with: "")
+                line = line.replacingOccurrences(of: "`", with: "")
+                return line
+            }
+            .filter { !$0.isEmpty }
+
+        let joined = cleanedLines.joined(separator: "\n")
+        guard !joined.isEmpty else {
+            return "前往 GitHub Releases 查看完整更新日志。"
         }
-        let endIdx = trimmed.index(trimmed.startIndex, offsetBy: 480)
-        return String(trimmed[..<endIdx]) + "…"
+        if joined.count <= 480 {
+            return joined
+        }
+        let endIdx = joined.index(joined.startIndex, offsetBy: 480)
+        return String(joined[..<endIdx]) + "…"
     }
 
     /// 从 `codesign -dvv` 输出中提取首个证书签发名称（Ad-hoc 返回 nil）
@@ -313,16 +463,24 @@ final class AppUpdateChecker: ObservableObject {
         return nil
     }
 
-    /// 生成独立脱离主进程组的原子替换与自动重启脚本（含失败自动回滚，绝不留下半成品）
+    /// 生成独立脱离主进程组的原子替换与自动重启脚本（含失败自动回滚；提权模式下通过 launchctl asuser 切回原登录用户会话重启，严禁 root 拉起 GUI）
     nonisolated static func buildDetachedReplaceScript(
         parentPID: Int32,
         stagedAppPath: String,
         targetAppPath: String,
         backupAppPath: String,
-        cleanupRootDir: String
+        cleanupRootDir: String,
+        relaunchAsUserID: uid_t? = nil
     ) -> String {
         func sq(_ value: String) -> String {
             "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+
+        let relaunchCommand: String
+        if let uid = relaunchAsUserID {
+            relaunchCommand = "/bin/launchctl asuser \(uid) /usr/bin/open -n \"$TARGET_APP\""
+        } else {
+            relaunchCommand = "/usr/bin/open -n \"$TARGET_APP\""
         }
 
         return """
@@ -360,9 +518,9 @@ final class AppUpdateChecker: ObservableObject {
           exit 1
         fi
 
-        # 4. 清理旧备份与临时目录，重新拉起新版本
+        # 4. 清理旧备份与临时目录，在原登录用户会话中重新拉起新版本
         /bin/rm -rf "$BACKUP_APP" "$CLEANUP_DIR" 2>/dev/null || true
-        /usr/bin/open -n "$TARGET_APP"
+        \(relaunchCommand)
         """
     }
 
@@ -377,7 +535,6 @@ final class AppUpdateChecker: ObservableObject {
         guard (now - lastTs) >= Self.autoCheckIntervalSeconds else { return }
 
         Task {
-            // 启动后延迟 6 秒再静默检查，避免影响冷启动与首屏扫描流畅度
             try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard !Task.isCancelled, self.autoCheckEnabled else { return }
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastAutoCheckTimestampKey)
@@ -455,11 +612,20 @@ final class AppUpdateChecker: ObservableObject {
         }
     }
 
-    // MARK: - 一键后台下载、同证书免重授校验、原子替换并自动重启
+    // MARK: - 一键后台下载、防降级/同证书对齐、原子替换并自动重启
 
     func downloadAndInstallUpdate(_ update: AvailableUpdateInfo) {
         guard !isUpdating else { return }
-        guard let zipURL = update.autoInstallZipURL, isRunningFromAppBundle else {
+
+        // 防止中断正在执行的磁盘清理或卸载操作
+        if AppViewModel.shared?.isExecutingCleanup == true {
+            presentBusyCleanupGuardAlert()
+            return
+        }
+
+        guard let zipURL = update.autoInstallZipURL,
+              Self.isAllowedDownloadURL(zipURL),
+              isRunningFromAppBundle else {
             NSWorkspace.shared.open(update.directDownloadURL ?? update.releasePageURL)
             return
         }
@@ -474,10 +640,16 @@ final class AppUpdateChecker: ObservableObject {
 
         Task { [weak self] in
             guard let self else { return }
+            let stageRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("MacAppCleaner-Update-\(UUID().uuidString)", isDirectory: true)
+
             do {
-                let stageRoot = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("MacAppCleaner-Update-\(UUID().uuidString)", isDirectory: true)
-                try FileManager.default.createDirectory(at: stageRoot, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(
+                    at: stageRoot,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+                chmod(stageRoot.path, 0o700)
 
                 let zipDestination = stageRoot.appendingPathComponent("update.zip")
                 let delegate = ZipDownloadDelegate(destinationURL: zipDestination) { [weak self] progress in
@@ -512,6 +684,8 @@ final class AppUpdateChecker: ObservableObject {
                     cleanupRootDir: stageRoot
                 )
             } catch {
+                // 任何一步失败立即清理临时暂存目录，不留孤儿文件
+                try? FileManager.default.removeItem(at: stageRoot)
                 self.isUpdating = false
                 self.downloadProgress = 0
                 self.updateStageText = nil
@@ -527,7 +701,11 @@ final class AppUpdateChecker: ObservableObject {
         runningAppURL: URL
     ) throws -> URL {
         let extractDir = stageRoot.appendingPathComponent("extracted", isDirectory: true)
-        try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: extractDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
 
         // 1. 使用系统 ditto 解压（完整保留符号链接、可执行权限与代码签名）
         let unzipResult = runTool("/usr/bin/ditto", arguments: ["-x", "-k", zipURL.path, extractDir.path])
@@ -561,25 +739,25 @@ final class AppUpdateChecker: ObservableObject {
         // 4. 清除下载隔离属性
         _ = runTool("/usr/bin/xattr", arguments: ["-cr", stagedApp.path])
 
-        // 5. TCC 免重授核心：比对当前运行应用与新下载包的签名证书身份
+        // 5. 安全防降级 + TCC 免重授签名身份对齐
         let runningInfo = runTool("/usr/bin/codesign", arguments: ["-dvv", runningAppURL.path])
         let stagedInfo = runTool("/usr/bin/codesign", arguments: ["-dvv", stagedApp.path])
         let runningAuthority = parseSigningAuthority(from: runningInfo.stderr + "\n" + runningInfo.stdout)
         let stagedAuthority = parseSigningAuthority(from: stagedInfo.stderr + "\n" + stagedInfo.stdout)
 
-        // 若当前本机应用使用本地自签证书（如 MacAppCleaner Local）运行，而远程 Release 为 Ad-hoc 或不同自签身份，
-        // 且本机钥匙串持有同一张证书，则自动沿用同一证书重签新包，确保重启后 TCC 权限 100% 永久保留！
-        if let runningAuthority,
-           runningAuthority != stagedAuthority,
-           !runningAuthority.hasPrefix("Developer ID Application:"),
-           !runningAuthority.hasPrefix("Apple ") {
+        switch validateSigningTransition(runningAuthority: runningAuthority, stagedAuthority: stagedAuthority) {
+        case .keepAsIs:
+            break
+        case .reject(let reason):
+            throw UpdateInstallError.signatureMismatch(reason)
+        case .resignWithLocalAuthority(let localAuthority):
             let identities = runTool("/usr/bin/security", arguments: ["find-identity", "-v", "-p", "codesigning"])
-            if identities.stdout.contains("\"\(runningAuthority)\"") {
+            if identities.stdout.contains("\"\(localAuthority)\"") {
                 let resign = runTool("/usr/bin/codesign", arguments: [
-                    "--force", "--deep", "--timestamp=none", "--sign", runningAuthority, stagedApp.path
+                    "--force", "--deep", "--timestamp=none", "--sign", localAuthority, stagedApp.path
                 ])
                 if resign.exitCode != 0 {
-                    throw UpdateInstallError.signatureMismatch("使用本机证书「\(runningAuthority)」对齐签名失败：\(resign.stderr)")
+                    throw UpdateInstallError.signatureMismatch("使用本机证书「\(localAuthority)」对齐签名失败：\(resign.stderr)")
                 }
             }
         }
@@ -600,20 +778,21 @@ final class AppUpdateChecker: ObservableObject {
     ) throws {
         let parentDir = targetAppURL.deletingLastPathComponent()
         let backupURL = parentDir.appendingPathComponent(".\(targetAppURL.deletingPathExtension().lastPathComponent)-prev-\(UUID().uuidString.prefix(6)).app")
+        let isParentWritable = FileManager.default.isWritableFile(atPath: parentDir.path)
 
         let scriptBody = buildDetachedReplaceScript(
             parentPID: getpid(),
             stagedAppPath: stagedAppURL.path,
             targetAppPath: targetAppURL.path,
             backupAppPath: backupURL.path,
-            cleanupRootDir: cleanupRootDir.path
+            cleanupRootDir: cleanupRootDir.path,
+            relaunchAsUserID: isParentWritable ? nil : getuid()
         )
 
         let scriptURL = cleanupRootDir.appendingPathComponent("apply_update.sh")
         try scriptBody.write(to: scriptURL, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        chmod(scriptURL.path, 0o700)
 
-        let isParentWritable = FileManager.default.isWritableFile(atPath: parentDir.path)
         if isParentWritable {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -624,7 +803,8 @@ final class AppUpdateChecker: ObservableObject {
             try proc.run()
             NSApplication.shared.terminate(nil)
         } else {
-            // 当 /Applications 归属 root 不可直接写入时，通过安全提权通道后台执行替换并退出当前实例
+            // 当 /Applications 归属 root 不可直接写入时，通过安全提权通道后台执行替换，
+            // 并由脚本末尾的 `launchctl asuser <uid>` 切回当前登录用户会话拉起新版 GUI
             let escapedScript = "'" + scriptURL.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
             let cmd = "/usr/bin/nohup /bin/sh \(escapedScript) >/dev/null 2>&1 &"
             let result = AdminScriptRunner.executeWithAdminPrivileges(shellCommand: cmd)
@@ -706,7 +886,7 @@ final class AppUpdateChecker: ObservableObject {
 
         let canAutoInstall = (update.autoInstallZipURL != nil && isRunningFromAppBundle)
         let hint = canAutoInstall
-            ? "点击「下载并重启更新」后将自动下载、对齐当前证书签名、替换应用并重新启动，无需手动拖拽安装。"
+            ? "点击「下载并重启更新」后将自动下载、校验签名、替换应用并重新启动，无需手动拖拽安装。"
             : "点击前往 GitHub Releases 下载最新安装包。"
 
         alert.informativeText = "当前版本：v\(update.currentVersion)  →  最新版本：v\(update.latestVersion)\n\(hint)\n\n\(update.releaseNotes)"
@@ -769,6 +949,16 @@ final class AppUpdateChecker: ObservableObject {
         }
     }
 
+    private func presentBusyCleanupGuardAlert() {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "当前正在执行清理任务"
+        alert.informativeText = "为避免中断正在进行的文件移入废纸篓操作，请等待当前清理完成后再点击「重启更新」。"
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+
     private func presentInstallErrorAlert(error: Error, fallbackURL: URL) {
         NSApplication.shared.activate(ignoringOtherApps: true)
         let alert = NSAlert()
@@ -782,6 +972,7 @@ final class AppUpdateChecker: ObservableObject {
         }
     }
 
+    /// 并发双管道排空读取，彻底杜绝子进程输出超过 64KB 导致的管道缓冲区死锁
     private nonisolated static func runTool(_ executablePath: String, arguments: [String]) -> (exitCode: Int32, stdout: String, stderr: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executablePath)
@@ -794,9 +985,24 @@ final class AppUpdateChecker: ObservableObject {
 
         do {
             try proc.run()
+            let group = DispatchGroup()
+            var outData = Data()
+            var errData = Data()
+
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
+
             proc.waitUntilExit()
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.wait()
+
             return (
                 proc.terminationStatus,
                 String(data: outData, encoding: .utf8) ?? "",
@@ -809,6 +1015,7 @@ final class AppUpdateChecker: ObservableObject {
 }
 
 private enum UpdateInstallError: LocalizedError {
+    case downloadHTTPStatus(Int)
     case extractionFailed(String)
     case invalidBundle(String)
     case signatureMismatch(String)
@@ -816,6 +1023,7 @@ private enum UpdateInstallError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .downloadHTTPStatus(let code): return "下载更新包失败（服务器返回 HTTP \(code)）"
         case .extractionFailed(let msg): return "解压更新包失败：\(msg)"
         case .invalidBundle(let msg): return msg
         case .signatureMismatch(let msg): return msg

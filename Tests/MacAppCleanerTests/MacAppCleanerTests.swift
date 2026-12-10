@@ -441,15 +441,15 @@ struct Phase5UIUXUpgradeSuite {
             body: "新增菜单栏同源图标与手动检查更新",
             htmlURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/tag/v1.5.0",
             assets: [
-                GitHubReleaseAsset(name: "README.txt", browserDownloadURL: "https://example.com/README.txt"),
-                GitHubReleaseAsset(name: "MacAppCleaner-1.5.0.dmg", browserDownloadURL: "https://example.com/MacAppCleaner-1.5.0.dmg")
+                GitHubReleaseAsset(name: "README.txt", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/README.txt"),
+                GitHubReleaseAsset(name: "MacAppCleaner-1.5.0.dmg", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner-1.5.0.dmg")
             ]
         )
         let updateOutcome = AppUpdateChecker.evaluateRelease(currentVersion: "1.4.0", payload: newerPayload)
         if case .updateAvailable(let current, let latest, _, _, _, let directURL) = updateOutcome {
             #expect(current == "1.4.0")
             #expect(latest == "1.5.0")
-            #expect(directURL?.absoluteString == "https://example.com/MacAppCleaner-1.5.0.dmg")
+            #expect(directURL?.absoluteString == "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner-1.5.0.dmg")
         } else {
             Issue.record("预期判定为 updateAvailable，实际得到 \(updateOutcome)")
         }
@@ -464,7 +464,7 @@ struct Phase5UIUXUpgradeSuite {
         #expect(AppUpdateChecker.evaluateRelease(currentVersion: "1.4.0", payload: samePayload) == .upToDate(current: "1.4.0", latest: "1.4.0"))
     }
 
-    @Test("AppUpdateChecker 自更新签名身份解析、ZIP 资产优先挑选与原子回滚脚本生成")
+    @Test("AppUpdateChecker 自更新签名防降级、GitHub HTTPS 域名白名单、提权用户态重启与日志清洗")
     func updateCheckerSelfUpdateSigningAndRollbackScript() {
         let localCertOutput = """
         Executable=/Applications/MacAppCleaner.app/Contents/MacOS/MacAppCleaner
@@ -486,23 +486,70 @@ struct Phase5UIUXUpgradeSuite {
         """
         #expect(AppUpdateChecker.parseSigningAuthority(from: adhocOutput) == nil)
 
-        let assets = [
-            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.dmg", browserDownloadURL: "https://example.com/a.dmg"),
-            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.zip", browserDownloadURL: "https://example.com/a.zip")
-        ]
-        #expect(AppUpdateChecker.pickAutoInstallZipURL(from: assets)?.absoluteString == "https://example.com/a.zip")
+        // 1. 签名防降级裁决：官方证书严禁降级为 Ad-hoc 或替换成陌生证书；本地自签证书自动对齐重签
+        if case .reject = AppUpdateChecker.validateSigningTransition(
+            runningAuthority: "Developer ID Application: Demo Dev (ABCDE12345)",
+            stagedAuthority: nil
+        ) {
+            // expected
+        } else {
+            Issue.record("预期拦截 Developer ID 向 Ad-hoc 降级")
+        }
+        #expect(
+            AppUpdateChecker.validateSigningTransition(
+                runningAuthority: "Developer ID Application: Demo Dev (ABCDE12345)",
+                stagedAuthority: "Developer ID Application: Demo Dev (ABCDE12345)"
+            ) == .keepAsIs
+        )
+        #expect(
+            AppUpdateChecker.validateSigningTransition(
+                runningAuthority: "MacAppCleaner Local",
+                stagedAuthority: nil
+            ) == .resignWithLocalAuthority("MacAppCleaner Local")
+        )
 
-        let script = AppUpdateChecker.buildDetachedReplaceScript(
+        // 2. HTTPS + GitHub 官方域白名单校验
+        #expect(AppUpdateChecker.isAllowedDownloadURL(URL(string: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/app.zip")!))
+        #expect(AppUpdateChecker.isAllowedDownloadURL(URL(string: "https://objects.githubusercontent.com/github-production-release-asset/app.zip")!))
+        #expect(!AppUpdateChecker.isAllowedDownloadURL(URL(string: "http://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/app.zip")!))
+        #expect(!AppUpdateChecker.isAllowedDownloadURL(URL(string: "https://evil.example.com/MacAppCleaner.zip")!))
+
+        let assets = [
+            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.dmg", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/a.dmg"),
+            GitHubReleaseAsset(name: "evil.zip", browserDownloadURL: "https://evil.example.com/evil.zip"),
+            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.zip", browserDownloadURL: "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/a.zip")
+        ]
+        #expect(AppUpdateChecker.pickAutoInstallZipURL(from: assets)?.absoluteString == "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/a.zip")
+
+        // 3. 非提权与提权替换脚本校验（提权模式严禁直接以 root open，必须经由 launchctl asuser 切回原用户）
+        let userScript = AppUpdateChecker.buildDetachedReplaceScript(
             parentPID: 12345,
             stagedAppPath: "/tmp/stage/MacAppCleaner.app",
             targetAppPath: "/Applications/MacAppCleaner.app",
             backupAppPath: "/Applications/.MacAppCleaner-prev.app",
             cleanupRootDir: "/tmp/stage"
         )
-        #expect(script.contains("PARENT_PID=12345"))
-        #expect(script.contains("/bin/mv \"$TARGET_APP\" \"$BACKUP_APP\""))
-        #expect(script.contains("/bin/mv \"$BACKUP_APP\" \"$TARGET_APP\""))
-        #expect(script.contains("/usr/bin/open -n \"$TARGET_APP\""))
+        #expect(userScript.contains("PARENT_PID=12345"))
+        #expect(userScript.contains("/bin/mv \"$TARGET_APP\" \"$BACKUP_APP\""))
+        #expect(userScript.contains("/bin/mv \"$BACKUP_APP\" \"$TARGET_APP\""))
+        #expect(userScript.contains("/usr/bin/open -n \"$TARGET_APP\""))
+
+        let privilegedScript = AppUpdateChecker.buildDetachedReplaceScript(
+            parentPID: 12345,
+            stagedAppPath: "/tmp/stage/MacAppCleaner.app",
+            targetAppPath: "/Applications/MacAppCleaner.app",
+            backupAppPath: "/Applications/.MacAppCleaner-prev.app",
+            cleanupRootDir: "/tmp/stage",
+            relaunchAsUserID: 501
+        )
+        #expect(privilegedScript.contains("/bin/launchctl asuser 501 /usr/bin/open -n \"$TARGET_APP\""))
+
+        // 4. 更新日志 Markdown 符号清洗
+        let cleaned = AppUpdateChecker.summarizeReleaseNotes("### 新特性\n- **同源图标** 与 `自动更新`")
+        #expect(cleaned.contains("新特性"))
+        #expect(cleaned.contains("• 同源图标 与 自动更新"))
+        #expect(!cleaned.contains("###"))
+        #expect(!cleaned.contains("**"))
     }
 }
 

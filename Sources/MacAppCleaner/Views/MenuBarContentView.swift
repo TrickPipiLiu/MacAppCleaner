@@ -62,7 +62,10 @@ struct MenuBarContentView: View {
             cpuMonitor.pendingQuitConsumer != nil ? "1" : "0",
             cpuMonitor.lastQuitFeedback != nil ? "1" : "0",
             "\(cpuSnap.topConsumers.count)",
-            loginItemManager.autoStartState == .requiresSystemApproval ? "1" : "0"
+            loginItemManager.autoStartState == .requiresSystemApproval ? "1" : "0",
+            updateChecker.isUpdating ? "U1" : "U0",
+            updateChecker.availableUpdate != nil ? "A1" : "A0",
+            updateChecker.lastStatusText != nil ? "L1" : "L0"
         ].joined(separator: "|")
 
         VStack(alignment: .leading, spacing: 9) {
@@ -196,16 +199,29 @@ struct MenuBarContentView: View {
                     cpuMonitor.cancelPendingQuitConfirmation()
                     uiState.showSettings = true
                 } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .frame(width: 24, height: 24)
-                        .background(AppTheme.subtleFill)
-                        .clipShape(Circle())
-                        .interactiveHover(cornerRadius: 12, hoverFill: AppTheme.brand.opacity(0.12), hoverBorder: AppTheme.brand.opacity(0.24))
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .frame(width: 24, height: 24)
+                            .background(AppTheme.subtleFill)
+                            .clipShape(Circle())
+                            .interactiveHover(cornerRadius: 12, hoverFill: AppTheme.brand.opacity(0.12), hoverBorder: AppTheme.brand.opacity(0.24))
+
+                        if updateChecker.hasAvailableUpdate {
+                            Circle()
+                                .fill(AppTheme.brand)
+                                .frame(width: 6.5, height: 6.5)
+                                .overlay {
+                                    Circle()
+                                        .strokeBorder(AppTheme.cardSurface, lineWidth: 1.2)
+                                }
+                                .offset(x: 1, y: -1)
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
-                .help("配置菜单栏显示项、低空间预警线与开机自启")
+                .help(updateChecker.hasAvailableUpdate ? "发现新版本可用 · 点击进入设置重启更新" : "配置菜单栏显示项、低空间预警线与开机自启")
                 .accessibilityLabel("打开菜单栏与守护设置")
             }
         }
@@ -1023,11 +1039,22 @@ struct MenuBarContentView: View {
                         .background(AppTheme.brand.opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
 
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("版本 \(updateChecker.formattedVersionLabel)")
-                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                            .foregroundStyle(AppTheme.textPrimary)
-                            .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        HStack(spacing: 5) {
+                            Text("版本 \(updateChecker.formattedVersionLabel)")
+                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .lineLimit(1)
+
+                            Text(updateChecker.signingStatus.badgeText)
+                                .font(.system(size: 9, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .foregroundStyle(updateChecker.signingStatus.isPersistent ? AppTheme.sage : AppTheme.ochre)
+                                .background((updateChecker.signingStatus.isPersistent ? AppTheme.sage : AppTheme.ochre).opacity(0.12))
+                                .clipShape(Capsule())
+                                .help(updateChecker.signingStatus.tooltip)
+                        }
                         if let stage = updateChecker.updateStageText ?? updateChecker.lastStatusText {
                             Text(stage)
                                 .font(.system(size: 10))
