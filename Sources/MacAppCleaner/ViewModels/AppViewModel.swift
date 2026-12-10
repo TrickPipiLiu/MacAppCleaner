@@ -88,30 +88,10 @@ struct PendingHighRiskRestoreRequest: Identifiable {
     let highRiskPaths: [String]
 }
 
-/// 跨线程协作取消令牌，供大文件/重复文件后台扫描随时中止磁盘枚举与 SHA-256 哈希 I/O
-private final class LargeDupCancelBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
-
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        lock.unlock()
-    }
-}
-
 @MainActor
 final class AppViewModel: ObservableObject {
 
     static weak var shared: AppViewModel?
-
-    private static let savedLargeDupRootsKey = "MacAppCleaner.SavedLargeDuplicateScanRoots"
 
     @Published var selectedSection: SidebarSection = .smartCare
     @Published var isDropTargetHighlighted: Bool = false
@@ -184,9 +164,7 @@ final class AppViewModel: ObservableObject {
     private var sharedLeftoverSnapshot: LeftoverEnvironmentSnapshot?
     private var appScanGeneration = UUID()
     private var smartCareScanGen = UUID()
-    private var smartCareCancelBox = LargeDupCancelBox()
-    private var largeDupScanGen = UUID()
-    private var largeDupCancelBox = LargeDupCancelBox()
+    private var smartCareCancelBox = ScanCancellationToken()
     private var orphanScanGen = UUID()
 
     // 模块 1.5：日常系统与应用垃圾清理
@@ -196,70 +174,28 @@ final class AppViewModel: ObservableObject {
     @Published var systemJunkKindFilter: SystemJunkKind? = nil
     @Published var systemJunkSearchQuery: String = ""
 
-    // 模块 1.8：大文件雷达与 SHA-256 重复文件去重
-    @Published var largeDupSubTab: LargeDuplicateSubTab = .largeFiles
-    @Published var largeDupScanRoots: [URL] = []
-    @Published var largeFileThreshold: LargeFileThreshold = .mb100
-    @Published var largeFileItems: [LargeFileItem] = []
-    @Published var duplicateGroups: [DuplicateFileGroup] = []
-    @Published var isScanningLargeDup: Bool = false
-    @Published var hasScannedLargeDupOnce: Bool = false
-    @Published var largeFileCategoryFilter: LargeFileCategory? = nil
-    @Published var largeDupSearchQuery: String = ""
-
     // 模块 3：孤儿残留清理
     @Published var orphanGroups: [OrphanGroup] = []
     @Published var isScanningOrphans: Bool = false
     @Published var hasScannedOrphansOnce: Bool = false
     @Published var orphanSearchQuery: String = ""
 
-    // 模块 4：后台服务与 .pkg 收据
-    @Published var serviceEntries: [SystemServiceEntry] = []
-    @Published var isScanningServices: Bool = false
-    @Published var hasScannedServicesOnce: Bool = false
-    @Published var serviceFilter: ServiceFilterMode = .orphanOnly
-    @Published var lockHealthyActiveServices: Bool = true {
-        didSet {
-            if lockHealthyActiveServices {
-                var updated = serviceEntries
-                for idx in updated.indices where !updated[idx].isOrphaned {
-                    updated[idx].isSelected = false
-                }
-                serviceEntries = updated
-            }
-        }
-    }
-    @Published var serviceSearchQuery: String = ""
-
-    // 模块 7：历史记录与全局确认弹窗状态
-    @Published var historyRecords: [CleanupRecord] = []
+    // 全局清理执行状态与横幅通知
     @Published var isExecutingCleanup: Bool = false
-    @Published var isRestoringHistory: Bool = false
-    @Published var showClearHistoryConfirm: Bool = false
-    @Published var pendingHighRiskRestore: PendingHighRiskRestoreRequest? = nil
     @Published var statusBanner: StatusBanner?
     @Published var showAppUninstallConfirm: Bool = false
     @Published var showSystemJunkConfirm: Bool = false
-    @Published var showLargeFilesConfirm: Bool = false
-    @Published var showDuplicatesConfirm: Bool = false
     @Published var showOrphansConfirm: Bool = false
-    @Published var showServicesConfirm: Bool = false
     @Published var isManualTrashScanning: Bool = false
-
-    // 模块 1.3：通用二进制架构无损瘦身
-    @Published var universalCandidates: [UniversalThinCandidateApp] = []
-    @Published var universalSingleArchCount: Int = 0
-    @Published var universalFilterMode: UniversalThinFilterMode = .all
-    @Published var universalSearchQuery: String = ""
-    @Published var backupBeforeUniversalThin: Bool = true
-    @Published var isScanningUniversalApps: Bool = false
-    @Published var hasScannedUniversalAppsOnce: Bool = false
-    @Published var showUniversalThinConfirm: Bool = false
 
     // 独立领域 Store 与系统监控器（避免局部高频刷新扩散至无关页面）
     let spaceLensStore = SpaceLensStore()
     let devCleanerStore = DevCleanerStore()
     let toolboxStore = SystemToolboxStore()
+    let universalThinningStore = UniversalThinningStore()
+    let largeDuplicateStore = LargeDuplicateStore()
+    let daemonAndReceiptStore = DaemonAndReceiptStore()
+    let historyStore = CleanupHistoryStore()
     let trashWatcher = TrashWatcher()
     let diskMonitor = DiskSpaceMonitor()
     let memoryMonitor = MemoryPressureMonitor()
@@ -269,8 +205,31 @@ final class AppViewModel: ObservableObject {
         Self.shared = self
         refreshPermissionState()
         ignoredEntries = UserIgnoreListManager.shared.allEntries()
-        historyRecords = CleanerService.loadHistory()
-        loadInitialLargeDupScanRoots()
+
+        wireCoordinatedStore(universalThinningStore)
+        wireCoordinatedStore(largeDuplicateStore)
+        wireCoordinatedStore(daemonAndReceiptStore)
+        wireCoordinatedStore(historyStore)
+
+        universalThinningStore.onReloadHistory = { [weak self] in
+            self?.historyStore.reload()
+        }
+        universalThinningStore.onReloadInstalledApps = { [weak self] in
+            await self?.loadInstalledApps()
+        }
+        daemonAndReceiptStore.installedAppsProvider = { [weak self] in
+            guard let self else { return AppScanner.scanInstalledApps() }
+            if self.installedApps.isEmpty {
+                self.installedApps = await Task.detached(priority: .userInitiated) {
+                    AppScanner.scanInstalledApps()
+                }.value
+            }
+            return self.installedApps
+        }
+        historyStore.onReloadInstalledApps = { [weak self] in
+            await self?.loadInstalledApps()
+        }
+
         spaceLensStore.onStatusBanner = { [weak self] banner in
             self?.statusBanner = banner
         }
@@ -279,7 +238,7 @@ final class AppViewModel: ObservableObject {
         }
         spaceLensStore.onCleanupCompleted = { [weak self] outcome, titlePrefix in
             guard let self else { return }
-            self.historyRecords = CleanerService.loadHistory()
+            self.historyStore.reload()
             self.presentCleanupOutcome(outcome, titlePrefix: titlePrefix)
         }
         spaceLensStore.onRefreshPermissionAndQueryFDA = { [weak self] in
@@ -296,7 +255,7 @@ final class AppViewModel: ObservableObject {
         }
         devCleanerStore.onCleanupCompleted = { [weak self] outcome, titlePrefix in
             guard let self else { return }
-            self.historyRecords = CleanerService.loadHistory()
+            self.historyStore.reload()
             self.presentCleanupOutcome(outcome, titlePrefix: titlePrefix)
         }
         toolboxStore.onStatusBanner = { [weak self] banner in
@@ -330,6 +289,23 @@ final class AppViewModel: ObservableObject {
             if !pending.isEmpty {
                 self.handleDroppedURLs(pending)
             }
+        }
+    }
+
+    private func wireCoordinatedStore(_ store: CleanupCoordinatedStore) {
+        store.onStatusBanner = { [weak self] banner in
+            self?.statusBanner = banner
+        }
+        store.onCleanupExecutingChanged = { [weak self] busy in
+            self?.isExecutingCleanup = busy
+        }
+        store.onCleanupCompleted = { [weak self] outcome, titlePrefix in
+            guard let self else { return }
+            self.historyStore.reload()
+            self.presentCleanupOutcome(outcome, titlePrefix: titlePrefix)
+        }
+        store.onRefreshDisk = { [weak self] in
+            self?.diskMonitor.refreshAsync()
         }
     }
 
@@ -697,7 +673,7 @@ final class AppViewModel: ObservableObject {
         }.value
 
         isExecutingCleanup = false
-        historyRecords = CleanerService.loadHistory()
+        historyStore.reload()
         presentCleanupOutcome(outcome, titlePrefix: "「\(appName)」清理完成")
 
         // 增量更新内存态，避免全盘重扫导致列表闪动与丢失浏览位置
@@ -796,7 +772,7 @@ final class AppViewModel: ObservableObject {
         }.value
 
         isExecutingCleanup = false
-        historyRecords = CleanerService.loadHistory()
+        historyStore.reload()
         presentCleanupOutcome(outcome, titlePrefix: "孤儿残留清理完成")
 
         // 增量剔除已成功移入废纸篓的孤儿条目，避免全盘重扫闪动
@@ -810,121 +786,6 @@ final class AppViewModel: ObservableObject {
                 return copy
             }
         }
-    }
-
-    // MARK: - 模块 4：后台守护进程与安装收据管理
-
-    var filteredServiceEntries: [SystemServiceEntry] {
-        let q = serviceSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return serviceEntries.filter { entry in
-            let modeMatch: Bool = {
-                switch serviceFilter {
-                case .all: return true
-                case .orphanOnly: return entry.isOrphaned
-                case .daemons: return entry.kind == .systemDaemon
-                case .agents: return entry.kind == .userAgent || entry.kind == .systemAgent
-                case .helpers: return entry.kind == .privilegedHelper
-                case .receipts: return entry.kind == .pkgReceipt
-                }
-            }()
-            guard modeMatch else { return false }
-            guard !q.isEmpty else { return true }
-            return entry.label.lowercased().contains(q)
-                || entry.fileURL.path.lowercased().contains(q)
-                || (entry.matchedAppName?.lowercased().contains(q) ?? false)
-        }
-    }
-
-    func runSystemServicesScan() async {
-        guard !isScanningServices else { return }
-        isScanningServices = true
-        if installedApps.isEmpty {
-            installedApps = await Task.detached(priority: .userInitiated) {
-                AppScanner.scanInstalledApps()
-            }.value
-        }
-        let appsSnapshot = installedApps
-        let entries = await Task.detached(priority: .userInitiated) {
-            PkgReceiptInspector.scanSystemServicesAndReceipts(installedApps: appsSnapshot)
-        }.value
-        serviceEntries = entries
-        hasScannedServicesOnce = true
-        isScanningServices = false
-    }
-
-    func toggleServiceEntrySelection(id: String) {
-        guard let idx = serviceEntries.firstIndex(where: { $0.id == id }) else { return }
-        if lockHealthyActiveServices && !serviceEntries[idx].isOrphaned {
-            return
-        }
-        serviceEntries[idx].isSelected.toggle()
-    }
-
-    func selectOnlyBrokenServices() {
-        var updated = serviceEntries
-        for idx in updated.indices {
-            updated[idx].isSelected = !updated[idx].executableExists
-        }
-        serviceEntries = updated
-    }
-
-    func executeSelectedServicesCleanup() async {
-        let chosen = serviceEntries.filter(\.isSelected)
-        guard !chosen.isEmpty else { return }
-
-        var leftoverItems: [LeftoverItem] = []
-        for entry in chosen {
-            let category: LeftoverCategory = {
-                switch entry.kind {
-                case .userAgent, .systemAgent: return .launchAgents
-                case .systemDaemon: return .launchDaemons
-                case .privilegedHelper: return .privilegedHelpers
-                case .pkgReceipt: return .pkgReceipts
-                }
-            }()
-
-            leftoverItems.append(
-                LeftoverItem(
-                    id: entry.fileURL.standardizedFileURL.path,
-                    url: entry.fileURL,
-                    category: category,
-                    confidence: entry.isOrphaned ? .high : .exact,
-                    matchReason: entry.kind.rawValue,
-                    sizeBytes: SafetyGuard.calculateSizeBytes(at: entry.fileURL),
-                    requiresAdmin: entry.requiresAdmin,
-                    isSelected: true
-                )
-            )
-            for comp in entry.companionURLs {
-                leftoverItems.append(
-                    LeftoverItem(
-                        id: comp.standardizedFileURL.path,
-                        url: comp,
-                        category: .pkgReceipts,
-                        confidence: .exact,
-                        matchReason: "关联 .bom 收据清单",
-                        sizeBytes: SafetyGuard.calculateSizeBytes(at: comp),
-                        requiresAdmin: true,
-                        isSelected: true
-                    )
-                )
-            }
-        }
-
-        isExecutingCleanup = true
-        let outcome = await Task.detached(priority: .userInitiated) {
-            CleanerService.moveItemsToTrash(
-                items: leftoverItems,
-                targetName: "后台服务与收据清理 (\(chosen.count) 项)",
-                bundleIdentifier: nil,
-                operationType: "后台服务与收据清理"
-            )
-        }.value
-
-        isExecutingCleanup = false
-        historyRecords = CleanerService.loadHistory()
-        presentCleanupOutcome(outcome, titlePrefix: "服务与收据清理完成")
-        await runSystemServicesScan()
     }
 
     // MARK: - 模块 5：废纸篓联动清理执行
@@ -952,7 +813,7 @@ final class AppViewModel: ObservableObject {
         isExecutingCleanup = false
         trashWatcher.activeAlertEvent = nil
         trashWatcher.recentDetections.removeAll { $0.id == event.id }
-        historyRecords = CleanerService.loadHistory()
+        historyStore.reload()
         presentCleanupOutcome(outcome, titlePrefix: "已清理「\(appName)」的遗留数据")
     }
 
@@ -1065,7 +926,7 @@ final class AppViewModel: ObservableObject {
         }.value
 
         isExecutingCleanup = false
-        historyRecords = CleanerService.loadHistory()
+        historyStore.reload()
         presentCleanupOutcome(outcome, titlePrefix: "日常缓存与垃圾已安全移入废纸篓")
 
         // 增量剔除已移入废纸篓的日常垃圾项，免全盘重扫闪烁
@@ -1073,345 +934,6 @@ final class AppViewModel: ObservableObject {
         if !trashedPaths.isEmpty {
             systemJunkItems.removeAll { trashedPaths.contains($0.path) }
         }
-    }
-
-    // MARK: - 模块 1.8：大文件雷达与 SHA-256 精确重复文件管理
-
-    private func loadInitialLargeDupScanRoots() {
-        if let saved = UserDefaults.standard.stringArray(forKey: Self.savedLargeDupRootsKey), !saved.isEmpty {
-            let valid = saved
-                .map { URL(fileURLWithPath: $0).standardizedFileURL }
-                .filter { FileManager.default.fileExists(atPath: $0.path) && SafetyGuard.validateExplicitFileScanRoot($0) == nil }
-            if !valid.isEmpty {
-                largeDupScanRoots = valid
-                return
-            }
-        }
-        largeDupScanRoots = LargeAndDuplicateScanner.defaultScanDirectories()
-        persistLargeDupScanRoots()
-    }
-
-    private func persistLargeDupScanRoots() {
-        UserDefaults.standard.set(largeDupScanRoots.map(\.path), forKey: Self.savedLargeDupRootsKey)
-    }
-
-    func addLargeDupScanFolderViaPanel() {
-        let panel = NSOpenPanel()
-        panel.title = "选择要巡检大文件与重复文件的文件夹"
-        panel.prompt = "添加文件夹"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.canCreateDirectories = false
-
-        if panel.runModal() == .OK {
-            var added = false
-            var rejectedReasons: [String] = []
-            for url in panel.urls {
-                let std = url.standardizedFileURL
-                if let reason = SafetyGuard.validateExplicitFileScanRoot(std) {
-                    rejectedReasons.append("\(std.path)：\(reason)")
-                    continue
-                }
-                if !largeDupScanRoots.contains(where: { $0.standardizedFileURL.path == std.path }) {
-                    largeDupScanRoots.append(std)
-                    added = true
-                }
-            }
-            if !rejectedReasons.isEmpty {
-                statusBanner = StatusBanner(
-                    isWarning: true,
-                    title: "已拦截受保护的系统或配置目录",
-                    detail: rejectedReasons.first ?? ""
-                )
-            }
-            if added {
-                persistLargeDupScanRoots()
-                Task { await runLargeAndDuplicatesScan() }
-            }
-        }
-    }
-
-    func removeLargeDupScanFolder(_ url: URL) {
-        largeDupScanRoots.removeAll { $0.standardizedFileURL.path == url.standardizedFileURL.path }
-        persistLargeDupScanRoots()
-        Task { await runLargeAndDuplicatesScan() }
-    }
-
-    var filteredLargeFileItems: [LargeFileItem] {
-        let q = largeDupSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return largeFileItems.filter { item in
-            if let cat = largeFileCategoryFilter, item.category != cat {
-                return false
-            }
-            guard !q.isEmpty else { return true }
-            return item.fileName.lowercased().contains(q) || item.path.lowercased().contains(q)
-        }
-    }
-
-    var filteredDuplicateGroups: [DuplicateFileGroup] {
-        let q = largeDupSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return duplicateGroups }
-        return duplicateGroups.filter { grp in
-            grp.displayTitle.lowercased().contains(q)
-            || grp.members.contains(where: { $0.path.lowercased().contains(q) })
-        }
-    }
-
-    func totalLargeFileBytes(for category: LargeFileCategory) -> Int64 {
-        largeFileItems
-            .filter { $0.category == category }
-            .reduce(0) { $0 + $1.sizeBytes }
-    }
-
-    func cancelLargeAndDuplicatesScan() {
-        largeDupCancelBox.cancel()
-        largeDupScanGen = UUID()
-        isScanningLargeDup = false
-    }
-
-    func runLargeAndDuplicatesScan() async {
-        largeDupCancelBox.cancel()
-        let cancelBox = LargeDupCancelBox()
-        largeDupCancelBox = cancelBox
-        let gen = UUID()
-        largeDupScanGen = gen
-        isScanningLargeDup = true
-        let rootsSnapshot = largeDupScanRoots
-        let thresholdBytes = largeFileThreshold.rawValue
-
-        let report = await Task.detached(priority: .userInitiated) {
-            LargeAndDuplicateScanner.scan(
-                roots: rootsSnapshot,
-                largeFileThresholdBytes: thresholdBytes,
-                shouldCancel: { cancelBox.isCancelled }
-            )
-        }.value
-
-        guard largeDupScanGen == gen, !cancelBox.isCancelled else { return }
-        largeFileItems = report.largeFiles
-        duplicateGroups = report.duplicateGroups
-        hasScannedLargeDupOnce = true
-        isScanningLargeDup = false
-    }
-
-    func toggleLargeFileSelection(id: String) {
-        guard let idx = largeFileItems.firstIndex(where: { $0.id == id }) else { return }
-        largeFileItems[idx].isSelected.toggle()
-    }
-
-    func deselectAllLargeFiles() {
-        var updated = largeFileItems
-        for idx in updated.indices {
-            updated[idx].isSelected = false
-        }
-        largeFileItems = updated
-    }
-
-    func toggleDuplicateMemberSelection(groupID: String, memberID: String) {
-        guard let gIdx = duplicateGroups.firstIndex(where: { $0.id == groupID }),
-              let mIdx = duplicateGroups[gIdx].members.firstIndex(where: { $0.id == memberID }) else { return }
-
-        let currentlySelected = duplicateGroups[gIdx].members[mIdx].isSelected
-        if !currentlySelected {
-            let remainingUnchecked = duplicateGroups[gIdx].members.filter { !$0.isSelected }.count
-            if remainingUnchecked <= 1 {
-                return
-            }
-        }
-        duplicateGroups[gIdx].members[mIdx].isSelected.toggle()
-    }
-
-    func autoSelectDuplicateExtrasKeepingOriginal() {
-        var updated = duplicateGroups
-        for gIdx in updated.indices {
-            for mIdx in updated[gIdx].members.indices {
-                let keep = updated[gIdx].members[mIdx].isRecommendedKeep || (mIdx == 0)
-                updated[gIdx].members[mIdx].isSelected = !keep
-            }
-            if updated[gIdx].members.allSatisfy(\.isSelected), !updated[gIdx].members.isEmpty {
-                updated[gIdx].members[0].isSelected = false
-            }
-        }
-        duplicateGroups = updated
-    }
-
-    func deselectAllDuplicates() {
-        var updated = duplicateGroups
-        for gIdx in updated.indices {
-            for mIdx in updated[gIdx].members.indices {
-                updated[gIdx].members[mIdx].isSelected = false
-            }
-        }
-        duplicateGroups = updated
-    }
-
-    func executeSelectedLargeFilesCleanup() async {
-        let chosen = largeFileItems.filter(\.isSelected)
-        guard !chosen.isEmpty else { return }
-        let rootsSnapshot = largeDupScanRoots
-        let payload = chosen.map { (url: $0.url, category: LeftoverCategory.largeFile, sizeBytes: $0.sizeBytes) }
-
-        isExecutingCleanup = true
-        let outcome = await Task.detached(priority: .userInitiated) {
-            CleanerService.moveExplicitRegularFilesToTrash(
-                entries: payload,
-                allowedScanRoots: rootsSnapshot,
-                targetName: "大体积文件清理 (\(chosen.count) 个文件)",
-                operationType: "大文件清理"
-            )
-        }.value
-
-        isExecutingCleanup = false
-        historyRecords = CleanerService.loadHistory()
-        presentCleanupOutcome(outcome, titlePrefix: "已选大文件安全移入废纸篓")
-        await runLargeAndDuplicatesScan()
-    }
-
-    func executeSelectedDuplicatesCleanup() async {
-        var payload: [(url: URL, category: LeftoverCategory, sizeBytes: Int64)] = []
-        for group in duplicateGroups {
-            let unchecked = group.members.filter { !$0.isSelected }
-            guard !unchecked.isEmpty else { continue }
-            for member in group.members where member.isSelected {
-                payload.append((url: member.url, category: .duplicateFile, sizeBytes: group.eachSizeBytes))
-            }
-        }
-        guard !payload.isEmpty else { return }
-
-        let rootsSnapshot = largeDupScanRoots
-        let count = payload.count
-        isExecutingCleanup = true
-        let outcome = await Task.detached(priority: .userInitiated) {
-            CleanerService.moveExplicitRegularFilesToTrash(
-                entries: payload,
-                allowedScanRoots: rootsSnapshot,
-                targetName: "重复文件去重 (\(count) 个冗余副本)",
-                operationType: "重复文件去重"
-            )
-        }.value
-
-        isExecutingCleanup = false
-        historyRecords = CleanerService.loadHistory()
-        presentCleanupOutcome(outcome, titlePrefix: "重复文件副本已安全移入废纸篓")
-        await runLargeAndDuplicatesScan()
-    }
-
-    // MARK: - 模块 7：清理审计日志「一键放回原处」与整批还原
-
-    func restoreSingleHistoryEntry(recordID: UUID, trashedPath: String) async {
-        guard !isRestoringHistory,
-              let rIdx = historyRecords.firstIndex(where: { $0.id == recordID }),
-              let entry = historyRecords[rIdx].entries.first(where: { $0.trashedPath == trashedPath && $0.restoredAt == nil }) else {
-            return
-        }
-        let label = URL(fileURLWithPath: entry.originalPath).lastPathComponent
-        if CleanerService.isPrivilegedSystemRestorePath(entry.originalPath) {
-            pendingHighRiskRestore = PendingHighRiskRestoreRequest(
-                recordID: recordID,
-                entries: [entry],
-                label: label,
-                highRiskPaths: [entry.originalPath]
-            )
-            return
-        }
-        await performHistoryRestore(recordID: recordID, targetEntries: [entry], label: label)
-    }
-
-    func restoreEntireHistoryBatch(recordID: UUID) async {
-        guard !isRestoringHistory,
-              let record = historyRecords.first(where: { $0.id == recordID }) else {
-            return
-        }
-        let pending = record.entries.filter { $0.restoredAt == nil }
-        guard !pending.isEmpty else { return }
-        let highRiskPaths = pending
-            .map(\.originalPath)
-            .filter { CleanerService.isPrivilegedSystemRestorePath($0) }
-        if !highRiskPaths.isEmpty {
-            pendingHighRiskRestore = PendingHighRiskRestoreRequest(
-                recordID: recordID,
-                entries: pending,
-                label: record.targetName,
-                highRiskPaths: highRiskPaths
-            )
-            return
-        }
-        await performHistoryRestore(recordID: recordID, targetEntries: pending, label: record.targetName)
-    }
-
-    func confirmPendingHighRiskRestore() async {
-        guard let req = pendingHighRiskRestore else { return }
-        pendingHighRiskRestore = nil
-        await performHistoryRestore(recordID: req.recordID, targetEntries: req.entries, label: req.label)
-    }
-
-    func cancelPendingHighRiskRestore() {
-        pendingHighRiskRestore = nil
-    }
-
-    private func performHistoryRestore(
-        recordID: UUID,
-        targetEntries: [CleanupRecord.TrashedEntry],
-        label: String
-    ) async {
-        isRestoringHistory = true
-        let result = await Task.detached(priority: .userInitiated) {
-            CleanerService.restoreEntriesFromTrash(entries: targetEntries)
-        }.value
-
-        if !result.restoredTrashPaths.isEmpty,
-           let rIdx = historyRecords.firstIndex(where: { $0.id == recordID }) {
-            let now = Date()
-            var updatedRecords = historyRecords
-            for eIdx in updatedRecords[rIdx].entries.indices {
-                let tPath = updatedRecords[rIdx].entries[eIdx].trashedPath
-                if result.restoredTrashPaths.contains(tPath) {
-                    updatedRecords[rIdx].entries[eIdx].restoredAt = now
-                }
-            }
-            historyRecords = updatedRecords
-            CleanerService.saveHistory(updatedRecords)
-        }
-
-        isRestoringHistory = false
-        diskMonitor.refreshAsync()
-
-        if result.failedItems.isEmpty {
-            statusBanner = StatusBanner(
-                isWarning: false,
-                title: "已将「\(label)」安全放回原处",
-                detail: "成功原位恢复 \(result.restoredCount) 项（共 \(ByteFormatter.string(from: result.restoredBytes))）。"
-            )
-        } else if result.restoredCount > 0 {
-            let firstErr = result.failedItems.first?.reason ?? ""
-            statusBanner = StatusBanner(
-                isWarning: true,
-                title: "「\(label)」已恢复 \(result.restoredCount) 项（跳过 \(result.failedItems.count) 项）",
-                detail: "跳过原因：\(firstErr)"
-            )
-        } else {
-            let firstErr = result.failedItems.first?.reason ?? "文件不在废纸篓中"
-            statusBanner = StatusBanner(
-                isWarning: true,
-                title: "未能原位恢复「\(label)」",
-                detail: firstErr
-            )
-        }
-
-        if result.restoredAnyAppBundle {
-            await loadInstalledApps()
-        }
-    }
-
-    func clearAllCleanupHistory() {
-        CleanerService.clearHistory()
-        historyRecords = []
-        statusBanner = StatusBanner(
-            isWarning: false,
-            title: "已清空历史审计记录",
-            detail: "仅清除本工具台账列表，系统废纸篓内尚未清倒的文件仍完好保留。"
-        )
     }
 
     // MARK: - 模块 1.6：磁盘空间透视雷达转发接口（状态已抽离至独立 SpaceLensStore）
@@ -1424,142 +946,6 @@ final class AppViewModel: ObservableObject {
         spaceLensStore.stepUpParent()
     }
 
-    // MARK: - 模块 1.3：通用二进制架构无损瘦身控制流
-
-    var filteredUniversalCandidates: [UniversalThinCandidateApp] {
-        let q = universalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return universalCandidates.filter { item in
-            switch universalFilterMode {
-            case .all:
-                break
-            case .eligibleOnly:
-                if item.isLocked { return false }
-            case .appStoreShielded:
-                if item.immunity != .appStoreProtected { return false }
-            }
-
-            guard !q.isEmpty else { return true }
-            return item.app.displayName.lowercased().contains(q)
-                || item.app.name.lowercased().contains(q)
-                || item.app.bundleIdentifier.lowercased().contains(q)
-        }
-    }
-
-    func runUniversalBinaryScan() async {
-        guard !isScanningUniversalApps else { return }
-        isScanningUniversalApps = true
-
-        let runningApps = NSWorkspace.shared.runningApplications
-        let runIDs = Set(runningApps.compactMap { $0.bundleIdentifier?.lowercased() })
-        let runPaths = Set(runningApps.compactMap { $0.bundleURL?.standardizedFileURL.path })
-
-        let report = await Task.detached(priority: .userInitiated) {
-            UniversalBinaryScanner.scanAllInstalledApps(
-                runningBundleIDs: runIDs,
-                runningBundlePaths: runPaths
-            )
-        }.value
-
-        universalCandidates = report.candidates
-        universalSingleArchCount = report.alreadySingleArchCount
-        hasScannedUniversalAppsOnce = true
-        isScanningUniversalApps = false
-    }
-
-    func toggleUniversalAppSelection(id: String) {
-        guard let idx = universalCandidates.firstIndex(where: { $0.id == id }),
-              !universalCandidates[idx].isLocked else { return }
-        universalCandidates[idx].isSelected.toggle()
-    }
-
-    func selectRecommendedUniversalApps() {
-        var updated = universalCandidates
-        for idx in updated.indices {
-            let item = updated[idx]
-            // 推荐勾选自动避开正在运行及包含 Electron/CEF 自检框架的应用，引导小白先瘦身纯原生标准应用
-            updated[idx].isSelected = (!item.isLocked && !item.isRunning && !item.hasSelfCheckRuntimeHint && item.reclaimableBytes >= 5_000_000)
-        }
-        universalCandidates = updated
-    }
-
-    func deselectAllUniversalApps() {
-        var updated = universalCandidates
-        for idx in updated.indices {
-            updated[idx].isSelected = false
-        }
-        universalCandidates = updated
-    }
-
-    func executeSelectedUniversalThinning() async {
-        let chosen = universalCandidates.filter { $0.isSelected && !$0.isLocked }
-        guard !chosen.isEmpty else { return }
-
-        isExecutingCleanup = true
-        var readyToThin: [UniversalThinCandidateApp] = []
-        var skippedRunningNames: [String] = []
-        for cand in chosen {
-            if cand.isRunning {
-                let terminated = await CleanerService.terminateRunningAppIfNeeded(cand.app)
-                if terminated {
-                    readyToThin.append(cand)
-                } else {
-                    skippedRunningNames.append(cand.app.displayName)
-                }
-            } else {
-                readyToThin.append(cand)
-            }
-        }
-
-        guard !readyToThin.isEmpty else {
-            isExecutingCleanup = false
-            let names = skippedRunningNames.joined(separator: "、")
-            statusBanner = StatusBanner(
-                isWarning: true,
-                title: "已暂停架构瘦身（目标应用仍在运行）",
-                detail: "\(names) 未响应优雅退出（可能有未保存内容）。已将其切到前台，请先保存并退出后再执行瘦身。"
-            )
-            return
-        }
-
-        // 面向普通用户 100% 强制开启 APFS 零拷贝原版废纸篓备份，杜绝无备份直接覆盖风险
-        backupBeforeUniversalThin = true
-        let targetCandidates = readyToThin
-        let outcome = await Task.detached(priority: .userInitiated) {
-            UniversalBinaryScanner.executeThinning(
-                candidates: targetCandidates,
-                backupOriginalAppToTrash: true
-            )
-        }.value
-
-        isExecutingCleanup = false
-        historyRecords = CleanerService.loadHistory()
-        diskMonitor.refreshAsync()
-
-        let skippedCount = outcome.failedItems.count + skippedRunningNames.count
-        if skippedCount == 0 {
-            statusBanner = StatusBanner(
-                isWarning: false,
-                title: "已完成 \(outcome.succeededCount) 款应用无损架构瘦身（缩减 \(ByteFormatter.string(from: outcome.freedBytes))）",
-                detail: "原版应用已通过 APFS 零拷贝备份至废纸篓（请先启动软件确认正常再清空废纸篓释放空间，也可随时在「清理审计日志」一键放回原处）。"
-            )
-        } else {
-            let reasonDetail: String
-            if !skippedRunningNames.isEmpty {
-                reasonDetail = "仍在运行未退出：\(skippedRunningNames.joined(separator: "、"))"
-            } else {
-                reasonDetail = outcome.failedItems.first?.reason ?? "部分应用未授权"
-            }
-            statusBanner = StatusBanner(
-                isWarning: true,
-                title: "架构瘦身完成 \(outcome.succeededCount) 款（跳过 \(skippedCount) 款）",
-                detail: "累计缩减 \(ByteFormatter.string(from: outcome.freedBytes))；原因：\(reasonDetail)"
-            )
-        }
-
-        await runUniversalBinaryScan()
-        await loadInstalledApps()
-    }
-
     // MARK: - 模块 0：一键安全体检控制流
 
     func cancelSmartCareScan() {
@@ -1570,7 +956,7 @@ final class AppViewModel: ObservableObject {
 
     func runSmartCareScan() async {
         smartCareCancelBox.cancel()
-        let cancelBox = LargeDupCancelBox()
+        let cancelBox = ScanCancellationToken()
         smartCareCancelBox = cancelBox
         let gen = UUID()
         smartCareScanGen = gen
@@ -1621,7 +1007,7 @@ final class AppViewModel: ObservableObject {
 
         isExecutingCleanup = false
         lastSmartCareFreedBytes = outcome.freedBytes
-        historyRecords = CleanerService.loadHistory()
+        historyStore.reload()
         presentCleanupOutcome(outcome, titlePrefix: "一键安全体检清理完成")
         await runSmartCareScan()
     }
@@ -1764,13 +1150,13 @@ final class AppViewModel: ObservableObject {
             case .uninstaller:
                 await loadInstalledApps()
             case .universalThinning:
-                await runUniversalBinaryScan()
+                await universalThinningStore.runUniversalBinaryScan()
             case .systemJunk:
                 await runSystemJunkScan()
             case .spaceLens:
                 await runSpaceLensScan()
             case .largeAndDuplicates:
-                await runLargeAndDuplicatesScan()
+                await largeDuplicateStore.runLargeAndDuplicatesScan()
             case .developerCaches:
                 await devCleanerStore.refreshActiveTab()
             case .orphans:
@@ -1779,7 +1165,7 @@ final class AppViewModel: ObservableObject {
                 await scanLocalTimeMachineSnapshots()
                 diskMonitor.refreshAsync()
             case .daemonsAndReceipts:
-                await runSystemServicesScan()
+                await daemonAndReceiptStore.runSystemServicesScan()
             case .trashMonitor:
                 diskMonitor.refreshAsync()
                 memoryMonitor.refreshAsync(includeTopProcesses: true)
@@ -1787,7 +1173,7 @@ final class AppViewModel: ObservableObject {
             case .safetyAudit:
                 await runSafetySelfAudit()
             case .history:
-                historyRecords = CleanerService.loadHistory()
+                historyStore.reload()
             }
         }
     }
@@ -1804,7 +1190,7 @@ final class AppViewModel: ObservableObject {
         )
         guard ok else { return }
         ignoredEntries = UserIgnoreListManager.shared.allEntries()
-        universalCandidates.removeAll { $0.id == app.id }
+        universalThinningStore.removeCandidate(id: app.id)
         rebuildDisplayedApps()
         if selectedAppID == app.id {
             if let next = displayedApps.first {

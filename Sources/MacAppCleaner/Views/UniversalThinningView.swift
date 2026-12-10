@@ -4,14 +4,20 @@ import AppKit
 /// 第 4 步核心视图：通用二进制架构无损瘦身（剥离非本机芯片冗余指令集 · 强制开启 APFS 零拷贝废纸篓备份与原厂签名保护）
 struct UniversalThinningView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var store: UniversalThinningStore
+
+    init(viewModel: AppViewModel) {
+        self.viewModel = viewModel
+        self.store = viewModel.universalThinningStore
+    }
 
     var body: some View {
         let hostArch = HostCPUArchitecture.current
-        let eligibleApps = viewModel.universalCandidates.filter { !$0.isLocked }
+        let eligibleApps = store.universalCandidates.filter { !$0.isLocked }
         let totalEligibleBytes = eligibleApps.reduce(Int64(0)) { $0 + $1.reclaimableBytes }
         let selectedApps = eligibleApps.filter(\.isSelected)
         let selectedBytes = selectedApps.reduce(Int64(0)) { $0 + $1.reclaimableBytes }
-        let shieldedMASCount = viewModel.universalCandidates.filter(\.isLocked).count
+        let shieldedMASCount = store.universalCandidates.filter(\.isLocked).count
 
         VStack(spacing: 0) {
             PageHeroHeader(
@@ -23,23 +29,23 @@ struct UniversalThinningView: View {
                 HStack(spacing: 10) {
                     ModernSearchField(
                         placeholder: "搜索应用名称或 Bundle ID...",
-                        text: $viewModel.universalSearchQuery,
+                        text: $store.universalSearchQuery,
                         width: 210
                     )
 
                     Button {
                         Task {
-                            await viewModel.runUniversalBinaryScan()
+                            await store.runUniversalBinaryScan()
                         }
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 11.5, weight: .semibold))
-                            Text(viewModel.isScanningUniversalApps ? "巡检中..." : "重新扫描")
+                            Text(store.isScanningUniversalApps ? "巡检中..." : "重新扫描")
                         }
                     }
                     .buttonStyle(BrandPrimaryButtonStyle())
-                    .disabled(viewModel.isScanningUniversalApps)
+                    .disabled(store.isScanningUniversalApps)
                 }
             }
 
@@ -63,8 +69,8 @@ struct UniversalThinningView: View {
 
                 MetricSummaryCard(
                     title: "自动免疫与纯原生应用",
-                    value: "\(shieldedMASCount + viewModel.universalSingleArchCount) 款",
-                    subtitle: "\(shieldedMASCount) 款商店签名保护 · \(viewModel.universalSingleArchCount) 款已是纯单架构",
+                    value: "\(shieldedMASCount + store.universalSingleArchCount) 款",
+                    subtitle: "\(shieldedMASCount) 款商店签名保护 · \(store.universalSingleArchCount) 款已是纯单架构",
                     icon: "checkmark.shield.fill",
                     tone: .emerald
                 )
@@ -79,7 +85,7 @@ struct UniversalThinningView: View {
                     HStack(spacing: 10) {
                         SegmentedTabStrip(
                             items: UniversalThinFilterMode.allCases,
-                            selection: $viewModel.universalFilterMode,
+                            selection: $store.universalFilterMode,
                             titleProvider: { $0.rawValue }
                         )
 
@@ -95,13 +101,13 @@ struct UniversalThinningView: View {
                 Spacer(minLength: 6)
 
                 Button("推荐勾选") {
-                    viewModel.selectRecommendedUniversalApps()
+                    store.selectRecommendedUniversalApps()
                 }
                 .buttonStyle(SubtleSecondaryButtonStyle())
                 .help("推荐勾选纯原生可安全瘦身应用")
 
                 Button("全不选") {
-                    viewModel.deselectAllUniversalApps()
+                    store.deselectAllUniversalApps()
                 }
                 .buttonStyle(SubtleSecondaryButtonStyle())
             }
@@ -109,7 +115,7 @@ struct UniversalThinningView: View {
             .padding(.bottom, 12)
 
             // 主列表内容区
-            if viewModel.isScanningUniversalApps {
+            if store.isScanningUniversalApps {
                 VStack(spacing: 14) {
                     ProgressView()
                         .controlSize(.large)
@@ -121,7 +127,7 @@ struct UniversalThinningView: View {
                         .foregroundStyle(AppTheme.textSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if viewModel.filteredUniversalCandidates.isEmpty {
+            } else if store.filteredUniversalCandidates.isEmpty {
                 VStack(spacing: 12) {
                     ZStack {
                         Circle()
@@ -131,7 +137,7 @@ struct UniversalThinningView: View {
                             .font(.system(size: 26))
                             .foregroundStyle(AppTheme.sage)
                     }
-                    Text(viewModel.hasScannedUniversalAppsOnce ? "当前筛选条件下没有待瘦身的双架构应用" : "准备巡检应用双架构冗余体积")
+                    Text(store.hasScannedUniversalAppsOnce ? "当前筛选条件下没有待瘦身的双架构应用" : "准备巡检应用双架构冗余体积")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundStyle(AppTheme.textPrimary)
                     Text("所有已安装的第三方应用若仅含 \(hostArch.chipDisplayName) 原生切片，说明已处于最优精简状态。")
@@ -142,12 +148,12 @@ struct UniversalThinningView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
-                        ForEach(viewModel.filteredUniversalCandidates) { cand in
+                        ForEach(store.filteredUniversalCandidates) { cand in
                             UniversalCandidateCardRow(
                                 candidate: cand,
                                 hostArch: hostArch,
                                 onToggle: {
-                                    viewModel.toggleUniversalAppSelection(id: cand.id)
+                                    store.toggleUniversalAppSelection(id: cand.id)
                                 }
                             )
                         }
@@ -165,18 +171,18 @@ struct UniversalThinningView: View {
                 buttonTitle: "一键无损架构瘦身",
                 isProcessing: viewModel.isExecutingCleanup
             ) {
-                viewModel.showUniversalThinConfirm = true
+                store.showUniversalThinConfirm = true
             }
         }
         .background(AppTheme.canvasBackground)
         .confirmationDialog(
             "确认对已选的 \(selectedApps.count) 款应用执行无损架构瘦身？",
-            isPresented: $viewModel.showUniversalThinConfirm,
+            isPresented: $store.showUniversalThinConfirm,
             titleVisibility: .visible
         ) {
             Button("备份原版并剥离 \(hostArch.redundantArchDisplayName) 切片（省 \(ByteFormatter.string(from: selectedBytes))）", role: .destructive) {
                 Task {
-                    await viewModel.executeSelectedUniversalThinning()
+                    await store.executeSelectedUniversalThinning()
                 }
             }
             Button("取消", role: .cancel) {}
@@ -184,8 +190,8 @@ struct UniversalThinningView: View {
             Text("本机为 \(hostArch.chipDisplayName)。瘦身前会自动将原版应用通过 APFS 零拷贝备份至系统废纸篓：\n1. 请先启动瘦身后的软件确认正常，再清空废纸篓释放空间；\n2. 万一个别软件内置自校验报错，直接在「清理审计日志」点击「放回原处」即可秒级还原原版！")
         }
         .task {
-            if !viewModel.hasScannedUniversalAppsOnce && !viewModel.isScanningUniversalApps {
-                await viewModel.runUniversalBinaryScan()
+            if !store.hasScannedUniversalAppsOnce && !store.isScanningUniversalApps {
+                await store.runUniversalBinaryScan()
             }
         }
     }

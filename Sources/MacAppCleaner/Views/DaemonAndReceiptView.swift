@@ -2,9 +2,15 @@ import SwiftUI
 
 struct DaemonAndReceiptView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var store: DaemonAndReceiptStore
+
+    init(viewModel: AppViewModel) {
+        self.viewModel = viewModel
+        self.store = viewModel.daemonAndReceiptStore
+    }
 
     private var selectedEntries: [SystemServiceEntry] {
-        viewModel.serviceEntries.filter(\.isSelected)
+        store.serviceEntries.filter(\.isSelected)
     }
 
     private var selectedTotalBytes: Int64 {
@@ -21,13 +27,13 @@ struct DaemonAndReceiptView: View {
             ) {
                 HStack(spacing: 10) {
                     Button("一键勾选失效启动项") {
-                        viewModel.selectOnlyBrokenServices()
+                        store.selectOnlyBrokenServices()
                     }
                     .buttonStyle(SubtleSecondaryButtonStyle())
-                    .disabled(viewModel.serviceEntries.isEmpty)
+                    .disabled(store.serviceEntries.isEmpty)
 
                     Button {
-                        Task { await viewModel.runSystemServicesScan() }
+                        Task { await store.runSystemServicesScan() }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.clockwise")
@@ -36,7 +42,7 @@ struct DaemonAndReceiptView: View {
                         }
                     }
                     .buttonStyle(BrandPrimaryButtonStyle())
-                    .disabled(viewModel.isScanningServices)
+                    .disabled(store.isScanningServices)
                 }
             }
 
@@ -45,14 +51,14 @@ struct DaemonAndReceiptView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     SegmentedTabStrip(
                         items: ServiceFilterMode.allCases,
-                        selection: $viewModel.serviceFilter,
+                        selection: $store.serviceFilter,
                         titleProvider: \.rawValue
                     )
                 }
 
                 Spacer(minLength: 8)
 
-                Toggle("锁定保护在用软件正常服务", isOn: $viewModel.lockHealthyActiveServices)
+                Toggle("锁定保护在用软件正常服务", isOn: $store.lockHealthyActiveServices)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(AppTheme.textPrimary)
                     .toggleStyle(.switch)
@@ -62,7 +68,7 @@ struct DaemonAndReceiptView: View {
 
                 ModernSearchField(
                     placeholder: "搜索服务 Label...",
-                    text: $viewModel.serviceSearchQuery,
+                    text: $store.serviceSearchQuery,
                     width: 175
                 )
             }
@@ -75,7 +81,7 @@ struct DaemonAndReceiptView: View {
                     .frame(height: 1)
             }
 
-            if viewModel.isScanningServices {
+            if store.isScanningServices {
                 VStack(spacing: 14) {
                     ProgressView()
                         .controlSize(.large)
@@ -84,23 +90,23 @@ struct DaemonAndReceiptView: View {
                         .foregroundStyle(AppTheme.textSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if viewModel.filteredServiceEntries.isEmpty {
+            } else if store.filteredServiceEntries.isEmpty {
                 ContentUnavailableView(
-                    viewModel.hasScannedServicesOnce ? "当前筛选条件下无匹配项" : "正在加载后台服务巡检结果",
+                    store.hasScannedServicesOnce ? "当前筛选条件下无匹配项" : "正在加载后台服务巡检结果",
                     systemImage: "gearshape.2",
                     description: Text("已自动排除所有 com.apple.* 原生系统守护进程")
                 )
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
-                        ForEach(viewModel.filteredServiceEntries) { entry in
-                            let isProtectedHealthy = (viewModel.lockHealthyActiveServices && !entry.isOrphaned)
+                        ForEach(store.filteredServiceEntries) { entry in
+                            let isProtectedHealthy = (store.lockHealthyActiveServices && !entry.isOrphaned)
                             HStack(spacing: 14) {
                                 CheckToggleBox(
                                     isChecked: entry.isSelected,
                                     isLocked: isProtectedHealthy
                                 ) {
-                                    viewModel.toggleServiceEntrySelection(id: entry.id)
+                                    store.toggleServiceEntrySelection(id: entry.id)
                                 }
 
                                 VStack(alignment: .leading, spacing: 5) {
@@ -163,22 +169,22 @@ struct DaemonAndReceiptView: View {
                 buttonTitle: viewModel.isExecutingCleanup ? "正在停止服务并移入废纸篓..." : "停止服务并移入废纸篓",
                 isProcessing: viewModel.isExecutingCleanup
             ) {
-                viewModel.showServicesConfirm = true
+                store.showServicesConfirm = true
             }
         }
         .background(AppTheme.canvasBackground)
         .task {
-            if !viewModel.hasScannedServicesOnce {
-                await viewModel.runSystemServicesScan()
+            if !store.hasScannedServicesOnce {
+                await store.runSystemServicesScan()
             }
         }
         .confirmationDialog(
             "确认停止并移除选中的 \(selectedEntries.count) 项后台服务或安装收据？",
-            isPresented: $viewModel.showServicesConfirm,
+            isPresented: $store.showServicesConfirm,
             titleVisibility: .visible
         ) {
             Button("停止服务并移入废纸篓 (\(ByteFormatter.string(from: selectedTotalBytes)))", role: .destructive) {
-                Task { await viewModel.executeSelectedServicesCleanup() }
+                Task { await store.executeSelectedServicesCleanup() }
             }
             Button("取消", role: .cancel) {}
         } message: {

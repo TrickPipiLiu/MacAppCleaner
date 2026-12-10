@@ -3,6 +3,12 @@ import AppKit
 
 struct LargeAndDuplicateView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var store: LargeDuplicateStore
+
+    init(viewModel: AppViewModel) {
+        self.viewModel = viewModel
+        self.store = viewModel.largeDuplicateStore
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -14,7 +20,7 @@ struct LargeAndDuplicateView: View {
             ) {
                 SegmentedTabStrip(
                     items: LargeDuplicateSubTab.allCases,
-                    selection: $viewModel.largeDupSubTab,
+                    selection: $store.largeDupSubTab,
                     titleProvider: \.rawValue
                 )
             }
@@ -27,7 +33,7 @@ struct LargeAndDuplicateView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(viewModel.largeDupScanRoots, id: \.path) { rootURL in
+                        ForEach(store.largeDupScanRoots, id: \.path) { rootURL in
                             HStack(spacing: 5) {
                                 Image(systemName: "folder.fill")
                                     .font(.system(size: 10))
@@ -36,7 +42,7 @@ struct LargeAndDuplicateView: View {
                                     .font(.system(size: 11.5, design: .monospaced))
                                     .foregroundStyle(AppTheme.textPrimary)
                                 Button {
-                                    viewModel.removeLargeDupScanFolder(rootURL)
+                                    store.removeLargeDupScanFolder(rootURL)
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.system(size: 11.5))
@@ -58,7 +64,7 @@ struct LargeAndDuplicateView: View {
                 }
 
                 Button {
-                    viewModel.addLargeDupScanFolderViaPanel()
+                    store.addLargeDupScanFolderViaPanel()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "plus.circle.fill")
@@ -74,10 +80,10 @@ struct LargeAndDuplicateView: View {
                 Menu {
                     ForEach(LargeFileThreshold.allCases) { opt in
                         Button {
-                            viewModel.largeFileThreshold = opt
-                            Task { await viewModel.runLargeAndDuplicatesScan() }
+                            store.largeFileThreshold = opt
+                            Task { await store.runLargeAndDuplicatesScan() }
                         } label: {
-                            if viewModel.largeFileThreshold == opt {
+                            if store.largeFileThreshold == opt {
                                 Label("大文件阈值：\(opt.label)", systemImage: "checkmark")
                             } else {
                                 Text("大文件阈值：\(opt.label)")
@@ -89,7 +95,7 @@ struct LargeAndDuplicateView: View {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(AppTheme.brand)
-                        Text("大文件 \(viewModel.largeFileThreshold.label)")
+                        Text("大文件 \(store.largeFileThreshold.label)")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(AppTheme.textPrimary)
                             .lineLimit(1)
@@ -99,16 +105,16 @@ struct LargeAndDuplicateView: View {
                 .fixedSize(horizontal: true, vertical: false)
 
                 Button {
-                    Task { await viewModel.runLargeAndDuplicatesScan() }
+                    Task { await store.runLargeAndDuplicatesScan() }
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 11.5, weight: .semibold))
-                        Text(viewModel.hasScannedLargeDupOnce ? "重新扫描" : "开始扫描")
+                        Text(store.hasScannedLargeDupOnce ? "重新扫描" : "开始扫描")
                     }
                 }
                 .buttonStyle(BrandPrimaryButtonStyle())
-                .disabled(viewModel.isScanningLargeDup || viewModel.largeDupScanRoots.isEmpty)
+                .disabled(store.isScanningLargeDup || store.largeDupScanRoots.isEmpty)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 11)
@@ -119,7 +125,7 @@ struct LargeAndDuplicateView: View {
                     .frame(height: 1)
             }
 
-            if viewModel.isScanningLargeDup {
+            if store.isScanningLargeDup {
                 VStack(spacing: 14) {
                     ProgressView()
                         .controlSize(.large)
@@ -127,37 +133,37 @@ struct LargeAndDuplicateView: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(AppTheme.textSecondary)
                     Button("停止扫描") {
-                        viewModel.cancelLargeAndDuplicatesScan()
+                        store.cancelLargeAndDuplicatesScan()
                     }
                     .buttonStyle(SubtleSecondaryButtonStyle())
                     .padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if viewModel.largeDupScanRoots.isEmpty {
+            } else if store.largeDupScanRoots.isEmpty {
                 ContentUnavailableView {
                     Label("请先添加要巡检的文件夹", systemImage: "folder.badge.plus")
                 } description: {
                     Text("推荐添加 ~/Downloads、~/Movies 或外接归档目录；系统资源库与密钥目录会被自动拦截。")
                 } actions: {
                     Button("选择要扫描的文件夹") {
-                        viewModel.addLargeDupScanFolderViaPanel()
+                        store.addLargeDupScanFolderViaPanel()
                     }
                     .buttonStyle(BrandPrimaryButtonStyle())
                 }
             } else {
-                switch viewModel.largeDupSubTab {
+                switch store.largeDupSubTab {
                 case .largeFiles:
-                    LargeFilesSubView(viewModel: viewModel)
+                    LargeFilesSubView(viewModel: viewModel, store: store)
                 case .duplicateFiles:
-                    DuplicateFilesSubView(viewModel: viewModel)
+                    DuplicateFilesSubView(viewModel: viewModel, store: store)
                 }
             }
         }
         .background(AppTheme.canvasBackground)
         .task {
             // 仅在已具备完全磁盘访问权限时自动起扫，避免未授权时切入大文件/去重页触发系统连续目录权限弹窗
-            if viewModel.hasFullDiskAccess && !viewModel.hasScannedLargeDupOnce && !viewModel.largeDupScanRoots.isEmpty {
-                await viewModel.runLargeAndDuplicatesScan()
+            if viewModel.hasFullDiskAccess && !store.hasScannedLargeDupOnce && !store.largeDupScanRoots.isEmpty {
+                await store.runLargeAndDuplicatesScan()
             }
         }
     }
@@ -176,6 +182,7 @@ struct LargeAndDuplicateView: View {
 
 private struct LargeFilesSubView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject var store: LargeDuplicateStore
 
     private static let shortDateFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -184,7 +191,7 @@ private struct LargeFilesSubView: View {
     }()
 
     private var selectedItems: [LargeFileItem] {
-        viewModel.largeFileItems.filter(\.isSelected)
+        store.largeFileItems.filter(\.isSelected)
     }
 
     private var selectedBytes: Int64 {
@@ -192,11 +199,11 @@ private struct LargeFilesSubView: View {
     }
 
     private var allLargeBytes: Int64 {
-        viewModel.largeFileItems.reduce(0) { $0 + $1.sizeBytes }
+        store.largeFileItems.reduce(0) { $0 + $1.sizeBytes }
     }
 
     private var maxSingleFileBytes: Int64 {
-        viewModel.filteredLargeFileItems.map(\.sizeBytes).max() ?? 1
+        store.filteredLargeFileItems.map(\.sizeBytes).max() ?? 1
     }
 
     var body: some View {
@@ -208,19 +215,19 @@ private struct LargeFilesSubView: View {
                             title: "全部类型",
                             icon: "square.stack.3d.up.fill",
                             bytes: allLargeBytes,
-                            isActive: viewModel.largeFileCategoryFilter == nil
+                            isActive: store.largeFileCategoryFilter == nil
                         ) {
-                            viewModel.largeFileCategoryFilter = nil
+                            store.largeFileCategoryFilter = nil
                         }
 
                         ForEach(LargeFileCategory.allCases) { cat in
                             LargeCatPill(
                                 title: cat.rawValue,
                                 icon: cat.icon,
-                                bytes: viewModel.totalLargeFileBytes(for: cat),
-                                isActive: viewModel.largeFileCategoryFilter == cat
+                                bytes: store.totalLargeFileBytes(for: cat),
+                                isActive: store.largeFileCategoryFilter == cat
                             ) {
-                                viewModel.largeFileCategoryFilter = (viewModel.largeFileCategoryFilter == cat) ? nil : cat
+                                store.largeFileCategoryFilter = (store.largeFileCategoryFilter == cat) ? nil : cat
                             }
                         }
                     }
@@ -230,12 +237,12 @@ private struct LargeFilesSubView: View {
 
                 ModernSearchField(
                     placeholder: "搜索大文件名称...",
-                    text: $viewModel.largeDupSearchQuery,
+                    text: $store.largeDupSearchQuery,
                     width: 175
                 )
 
                 Button("取消全选") {
-                    viewModel.deselectAllLargeFiles()
+                    store.deselectAllLargeFiles()
                 }
                 .buttonStyle(SubtleSecondaryButtonStyle())
                 .disabled(selectedItems.isEmpty)
@@ -249,11 +256,11 @@ private struct LargeFilesSubView: View {
                     .frame(height: 1)
             }
 
-            if viewModel.filteredLargeFileItems.isEmpty {
+            if store.filteredLargeFileItems.isEmpty {
                 ContentUnavailableView {
                     Label(
-                        viewModel.hasScannedLargeDupOnce
-                            ? "未发现达到 \(viewModel.largeFileThreshold.label) 的大文件"
+                        store.hasScannedLargeDupOnce
+                            ? "未发现达到 \(store.largeFileThreshold.label) 的大文件"
                             : "准备扫描大体积文件",
                         systemImage: "doc.zipper"
                     )
@@ -263,10 +270,10 @@ private struct LargeFilesSubView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(viewModel.filteredLargeFileItems.enumerated()), id: \.element.id) { idx, item in
+                        ForEach(Array(store.filteredLargeFileItems.enumerated()), id: \.element.id) { idx, item in
                             HStack(spacing: 12) {
                                 CheckToggleBox(isChecked: item.isSelected) {
-                                    viewModel.toggleLargeFileSelection(id: item.id)
+                                    store.toggleLargeFileSelection(id: item.id)
                                 }
 
                                 ZStack {
@@ -341,13 +348,13 @@ private struct LargeFilesSubView: View {
                                 }
                                 Divider()
                                 Button {
-                                    viewModel.toggleLargeFileSelection(id: item.id)
+                                    store.toggleLargeFileSelection(id: item.id)
                                 } label: {
                                     Label(item.isSelected ? "取消勾选" : "勾选待清理", systemImage: item.isSelected ? "minus.circle" : "checkmark.circle")
                                 }
                             }
 
-                            if idx < viewModel.filteredLargeFileItems.count - 1 {
+                            if idx < store.filteredLargeFileItems.count - 1 {
                                 Rectangle()
                                     .fill(AppTheme.dividerLine)
                                     .frame(height: 1)
@@ -367,16 +374,16 @@ private struct LargeFilesSubView: View {
                 buttonTitle: viewModel.isExecutingCleanup ? "正在安全移入废纸篓..." : "将已选大文件移入废纸篓",
                 isProcessing: viewModel.isExecutingCleanup
             ) {
-                viewModel.showLargeFilesConfirm = true
+                store.showLargeFilesConfirm = true
             }
         }
         .confirmationDialog(
             "确认将选中的 \(selectedItems.count) 个大文件移入废纸篓？",
-            isPresented: $viewModel.showLargeFilesConfirm,
+            isPresented: $store.showLargeFilesConfirm,
             titleVisibility: .visible
         ) {
             Button("安全移入废纸篓（释放 \(ByteFormatter.string(from: selectedBytes))）", role: .destructive) {
-                Task { await viewModel.executeSelectedLargeFilesCleanup() }
+                Task { await store.executeSelectedLargeFilesCleanup() }
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -389,17 +396,18 @@ private struct LargeFilesSubView: View {
 
 private struct DuplicateFilesSubView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject var store: LargeDuplicateStore
 
     private var selectedMembersCount: Int {
-        viewModel.duplicateGroups.flatMap(\.members).filter(\.isSelected).count
+        store.duplicateGroups.flatMap(\.members).filter(\.isSelected).count
     }
 
     private var selectedReclaimBytes: Int64 {
-        viewModel.duplicateGroups.reduce(0) { $0 + $1.selectedBytes }
+        store.duplicateGroups.reduce(0) { $0 + $1.selectedBytes }
     }
 
     private var totalReclaimableBytes: Int64 {
-        viewModel.duplicateGroups.reduce(0) { $0 + $1.reclaimableBytes }
+        store.duplicateGroups.reduce(0) { $0 + $1.reclaimableBytes }
     }
 
     var body: some View {
@@ -422,18 +430,18 @@ private struct DuplicateFilesSubView: View {
                 HStack(spacing: 8) {
                     ModernSearchField(
                         placeholder: "搜索重复文件名...",
-                        text: $viewModel.largeDupSearchQuery,
+                        text: $store.largeDupSearchQuery,
                         width: 170
                     )
 
                     Button("智能勾选副本") {
-                        viewModel.autoSelectDuplicateExtrasKeepingOriginal()
+                        store.autoSelectDuplicateExtrasKeepingOriginal()
                     }
                     .buttonStyle(SubtleSecondaryButtonStyle())
-                    .disabled(viewModel.duplicateGroups.isEmpty)
+                    .disabled(store.duplicateGroups.isEmpty)
 
                     Button("取消全选") {
-                        viewModel.deselectAllDuplicates()
+                        store.deselectAllDuplicates()
                     }
                     .buttonStyle(SubtleSecondaryButtonStyle())
                     .disabled(selectedMembersCount == 0)
@@ -449,9 +457,9 @@ private struct DuplicateFilesSubView: View {
                     .frame(height: 1)
             }
 
-            if viewModel.filteredDuplicateGroups.isEmpty {
+            if store.filteredDuplicateGroups.isEmpty {
                 ContentUnavailableView(
-                    viewModel.hasScannedLargeDupOnce ? "未发现 ≥ 1 MB 的完全重复文件" : "准备检测精确重复文件",
+                    store.hasScannedLargeDupOnce ? "未发现 ≥ 1 MB 的完全重复文件" : "准备检测精确重复文件",
                     systemImage: "doc.on.doc",
                     description: Text("仅当两个文件大小完全一致且全文件流式 SHA-256 摘要 100% 相同时才会归为重复组")
                 )
@@ -461,7 +469,7 @@ private struct DuplicateFilesSubView: View {
                         HStack(spacing: 14) {
                             MetricSummaryCard(
                                 title: "检出精确重复文件组",
-                                value: "\(viewModel.duplicateGroups.count) 组",
+                                value: "\(store.duplicateGroups.count) 组",
                                 subtitle: "100% 全量 SHA-256 字节级一致",
                                 icon: "doc.on.doc.fill",
                                 tone: .ocean
@@ -482,7 +490,7 @@ private struct DuplicateFilesSubView: View {
                             )
                         }
 
-                        ForEach(viewModel.filteredDuplicateGroups) { group in
+                        ForEach(store.filteredDuplicateGroups) { group in
                             let unselectedCount = group.members.filter { !$0.isSelected }.count
                             VStack(alignment: .leading, spacing: 0) {
                                 HStack(spacing: 10) {
@@ -520,7 +528,7 @@ private struct DuplicateFilesSubView: View {
                                             isChecked: member.isSelected,
                                             isLocked: isLastRemainingKeep
                                         ) {
-                                            viewModel.toggleDuplicateMemberSelection(groupID: group.id, memberID: member.id)
+                                            store.toggleDuplicateMemberSelection(groupID: group.id, memberID: member.id)
                                         }
 
                                         VStack(alignment: .leading, spacing: 3) {
@@ -573,7 +581,7 @@ private struct DuplicateFilesSubView: View {
                                         if !isLastRemainingKeep {
                                             Divider()
                                             Button {
-                                                viewModel.toggleDuplicateMemberSelection(groupID: group.id, memberID: member.id)
+                                                store.toggleDuplicateMemberSelection(groupID: group.id, memberID: member.id)
                                             } label: {
                                                 Label(member.isSelected ? "取消勾选" : "勾选待清理", systemImage: member.isSelected ? "minus.circle" : "checkmark.circle")
                                             }
@@ -602,16 +610,16 @@ private struct DuplicateFilesSubView: View {
                 buttonTitle: viewModel.isExecutingCleanup ? "正在安全移入废纸篓..." : "清理已选重复副本",
                 isProcessing: viewModel.isExecutingCleanup
             ) {
-                viewModel.showDuplicatesConfirm = true
+                store.showDuplicatesConfirm = true
             }
         }
         .confirmationDialog(
             "确认将选中的 \(selectedMembersCount) 个重复文件副本移入废纸篓？",
-            isPresented: $viewModel.showDuplicatesConfirm,
+            isPresented: $store.showDuplicatesConfirm,
             titleVisibility: .visible
         ) {
             Button("移入废纸篓（释放 \(ByteFormatter.string(from: selectedReclaimBytes))）", role: .destructive) {
-                Task { await viewModel.executeSelectedDuplicatesCleanup() }
+                Task { await store.executeSelectedDuplicatesCleanup() }
             }
             Button("取消", role: .cancel) {}
         } message: {

@@ -2,26 +2,18 @@ import SwiftUI
 
 struct CleanupHistoryView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var store: CleanupHistoryStore
+
+    init(viewModel: AppViewModel) {
+        self.viewModel = viewModel
+        self.store = viewModel.historyStore
+    }
 
     private static let dateFormatter: DateFormatter = {
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return df
     }()
-
-    private var totalLifetimeFreed: Int64 {
-        viewModel.historyRecords.reduce(0) { $0 + $1.totalFreedBytes }
-    }
-
-    private var totalTrashedItemsCount: Int {
-        viewModel.historyRecords.reduce(0) { $0 + $1.entries.count }
-    }
-
-    private var totalRestoredItemsCount: Int {
-        viewModel.historyRecords.reduce(0) { acc, rec in
-            acc + rec.entries.filter { $0.restoredAt != nil }.count
-        }
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,9 +24,9 @@ struct CleanupHistoryView: View {
                 subtitle: "完整记录废纸篓回收台账，支持一键原位还原"
             ) {
                 HStack(spacing: 10) {
-                    if !viewModel.historyRecords.isEmpty {
+                    if !store.historyRecords.isEmpty {
                         Button {
-                            viewModel.showClearHistoryConfirm = true
+                            store.showClearHistoryConfirm = true
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "eraser")
@@ -58,7 +50,7 @@ struct CleanupHistoryView: View {
                 }
             }
 
-            if viewModel.historyRecords.isEmpty {
+            if store.historyRecords.isEmpty {
                 ContentUnavailableView(
                     "暂无清理记录",
                     systemImage: "clock.arrow.circlepath",
@@ -70,21 +62,21 @@ struct CleanupHistoryView: View {
                         HStack(spacing: 14) {
                             MetricSummaryCard(
                                 title: "累计安全释放磁盘空间",
-                                value: ByteFormatter.string(from: totalLifetimeFreed),
+                                value: ByteFormatter.string(from: store.totalHistoricalFreedBytes),
                                 subtitle: "全部经由系统废纸篓安全回收",
                                 icon: "sparkles",
                                 tone: .emerald
                             )
                             MetricSummaryCard(
                                 title: "历史执行清理批次",
-                                value: "\(viewModel.historyRecords.count) 次",
-                                subtitle: "共记录 \(totalTrashedItemsCount) 项（已原位还原 \(totalRestoredItemsCount) 项）",
+                                value: "\(store.historyRecords.count) 次",
+                                subtitle: "共记录 \(store.totalHistoricalEntryCount) 项（已原位还原 \(store.totalHistoricalRestoredCount) 项）",
                                 icon: "arrow.uturn.backward.circle.fill",
                                 tone: .ocean
                             )
                         }
 
-                        ForEach(viewModel.historyRecords) { record in
+                        ForEach(store.historyRecords) { record in
                             let pendingEntries = record.entries.filter { $0.restoredAt == nil }
 
                             DisclosureGroup {
@@ -130,7 +122,7 @@ struct CleanupHistoryView: View {
                                             } else {
                                                 Button {
                                                     Task {
-                                                        await viewModel.restoreSingleHistoryEntry(
+                                                        await store.restoreSingleHistoryEntry(
                                                             recordID: record.id,
                                                             trashedPath: entry.trashedPath
                                                         )
@@ -144,7 +136,7 @@ struct CleanupHistoryView: View {
                                                     }
                                                 }
                                                 .buttonStyle(SubtleSecondaryButtonStyle())
-                                                .disabled(viewModel.isRestoringHistory)
+                                                .disabled(store.isRestoringHistory)
 
                                                 FinderRevealButton(
                                                     path: entry.trashedPath,
@@ -196,7 +188,7 @@ struct CleanupHistoryView: View {
                                     } else {
                                         Button {
                                             Task {
-                                                await viewModel.restoreEntireHistoryBatch(recordID: record.id)
+                                                await store.restoreEntireHistoryBatch(recordID: record.id)
                                             }
                                         } label: {
                                             HStack(spacing: 5) {
@@ -207,7 +199,7 @@ struct CleanupHistoryView: View {
                                             }
                                         }
                                         .buttonStyle(SubtleSecondaryButtonStyle())
-                                        .disabled(viewModel.isRestoringHistory)
+                                        .disabled(store.isRestoringHistory)
                                     }
 
                                     Text(ByteFormatter.string(from: record.totalFreedBytes))
@@ -227,11 +219,11 @@ struct CleanupHistoryView: View {
         .background(AppTheme.canvasBackground)
         .confirmationDialog(
             "确认清空历史审计台账记录？",
-            isPresented: $viewModel.showClearHistoryConfirm,
+            isPresented: $store.showClearHistoryConfirm,
             titleVisibility: .visible
         ) {
             Button("仅清空历史记录（不会删除或清倒废纸篓里的任何文件）", role: .destructive) {
-                viewModel.clearAllCleanupHistory()
+                store.clearAllCleanupHistory()
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -240,21 +232,21 @@ struct CleanupHistoryView: View {
         .confirmationDialog(
             "确认还原至高危系统目录？",
             isPresented: Binding(
-                get: { viewModel.pendingHighRiskRestore != nil },
-                set: { if !$0 { viewModel.cancelPendingHighRiskRestore() } }
+                get: { store.pendingHighRiskRestore != nil },
+                set: { if !$0 { store.cancelPendingHighRiskRestore() } }
             ),
             titleVisibility: .visible
         ) {
             Button("确认还原并请求管理员授权", role: .destructive) {
                 Task {
-                    await viewModel.confirmPendingHighRiskRestore()
+                    await store.confirmPendingHighRiskRestore()
                 }
             }
             Button("取消", role: .cancel) {
-                viewModel.cancelPendingHighRiskRestore()
+                store.cancelPendingHighRiskRestore()
             }
         } message: {
-            if let req = viewModel.pendingHighRiskRestore {
+            if let req = store.pendingHighRiskRestore {
                 let previewPaths = req.highRiskPaths.prefix(3).joined(separator: "\n")
                 let moreSuffix = req.highRiskPaths.count > 3 ? "\n…等共 \(req.highRiskPaths.count) 处系统路径" : ""
                 Text("本次还原包含系统级后台服务、特权助手或安装收据目录，将继续请求管理员密码并恢复 root:wheel 属主：\n\(previewPaths)\(moreSuffix)\n\n请确认这些文件来源可信后再继续。")
