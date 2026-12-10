@@ -1008,6 +1008,13 @@ struct MenuBarContentView: View {
                     .fill(AppTheme.dividerLine)
                     .frame(height: 1)
 
+                MenuBarCompactSwitchRow(
+                    icon: "sparkles.tv.fill",
+                    iconTint: AppTheme.brand,
+                    title: "每日自动静默检查新版本",
+                    isOn: $updateChecker.autoCheckEnabled
+                )
+
                 HStack(spacing: 7) {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -1021,36 +1028,58 @@ struct MenuBarContentView: View {
                             .font(.system(size: 11.5, weight: .medium, design: .rounded))
                             .foregroundStyle(AppTheme.textPrimary)
                             .lineLimit(1)
-                        if let statusText = updateChecker.lastStatusText {
-                            Text(statusText)
+                        if let stage = updateChecker.updateStageText ?? updateChecker.lastStatusText {
+                            Text(stage)
                                 .font(.system(size: 10))
-                                .foregroundStyle(updateChecker.hasAvailableUpdate ? AppTheme.brand : AppTheme.textTertiary)
+                                .foregroundStyle(updateChecker.hasAvailableUpdate || updateChecker.isUpdating ? AppTheme.brand : AppTheme.textTertiary)
                                 .lineLimit(1)
                         }
                     }
 
                     Spacer(minLength: 4)
 
-                    Button {
-                        dismiss()
-                        updateChecker.checkForUpdatesManually(presentAlert: true)
-                    } label: {
-                        HStack(spacing: 4) {
-                            if updateChecker.isChecking {
-                                ProgressView()
-                                    .controlSize(.mini)
-                            }
-                            Text(updateChecker.isChecking ? "检查中" : "检查更新")
+                    if let update = updateChecker.availableUpdate, !updateChecker.isUpdating {
+                        Button {
+                            dismiss()
+                            updateChecker.presentAvailableUpdatePrompt()
+                        } label: {
+                            Text("重启更新 v\(update.latestVersion)")
                                 .font(.system(size: 10.5, weight: .semibold))
+                                .padding(.horizontal, 8.5)
+                                .padding(.vertical, 4)
+                                .foregroundStyle(.white)
+                                .background(AppTheme.brand)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
-                        .padding(.horizontal, 8.5)
-                        .padding(.vertical, 4)
-                        .foregroundStyle(AppTheme.brand)
-                        .background(AppTheme.brand.opacity(0.11))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            dismiss()
+                            updateChecker.checkForUpdatesManually(presentAlert: true)
+                        } label: {
+                            HStack(spacing: 4) {
+                                if updateChecker.isChecking || updateChecker.isUpdating {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                }
+                                Text(updateChecker.isUpdating ? "更新中" : (updateChecker.isChecking ? "检查中" : "检查更新"))
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 4)
+                            .foregroundStyle(AppTheme.brand)
+                            .background(AppTheme.brand.opacity(0.11))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(updateChecker.isChecking || updateChecker.isUpdating)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(updateChecker.isChecking)
+                }
+
+                if updateChecker.isUpdating {
+                    ProgressView(value: updateChecker.downloadProgress)
+                        .progressViewStyle(.linear)
+                        .tint(AppTheme.brand)
                 }
             }
             .elevatedCard(padding: 10.5, cornerRadius: 11)

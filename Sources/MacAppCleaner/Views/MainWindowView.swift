@@ -903,32 +903,54 @@ private struct SidebarBottomStatusPod: View {
                 .frame(height: 1)
 
             HStack(spacing: 6) {
-                Text(updateChecker.formattedVersionLabel)
+                Text(updateChecker.updateStageText ?? updateChecker.formattedVersionLabel)
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(AppTheme.textTertiary)
+                    .foregroundStyle(updateChecker.isUpdating ? AppTheme.brand : AppTheme.textTertiary)
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
 
-                Button {
-                    updateChecker.checkForUpdatesManually(presentAlert: true)
-                } label: {
-                    HStack(spacing: 3.5) {
-                        if updateChecker.isChecking {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 9.5, weight: .semibold))
-                        }
-                        Text(updateChecker.isChecking ? "检查中…" : "检查更新")
-                            .font(.system(size: 10.5, weight: .semibold))
+                if let update = updateChecker.availableUpdate, !updateChecker.isUpdating {
+                    Button {
+                        updateChecker.presentAvailableUpdatePrompt()
+                    } label: {
+                        Text("重启更新 v\(update.latestVersion)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .foregroundStyle(.white)
+                            .background(AppTheme.brand)
+                            .clipShape(Capsule())
                     }
-                    .foregroundStyle(AppTheme.brand)
+                    .buttonStyle(.plain)
+                    .help("发现新版本 v\(update.latestVersion)，点击自动下载并重启更新")
+                } else {
+                    Button {
+                        updateChecker.checkForUpdatesManually(presentAlert: true)
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            if updateChecker.isChecking || updateChecker.isUpdating {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                            }
+                            Text(updateChecker.isUpdating ? "更新中" : (updateChecker.isChecking ? "检查中…" : "检查更新"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(AppTheme.brand)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(updateChecker.isChecking || updateChecker.isUpdating)
+                    .help("手动向 GitHub Releases 检查最新版本")
                 }
-                .buttonStyle(.plain)
-                .disabled(updateChecker.isChecking)
-                .help("手动向 GitHub Releases 检查最新版本")
+            }
+
+            if updateChecker.isUpdating {
+                ProgressView(value: updateChecker.downloadProgress)
+                    .progressViewStyle(.linear)
+                    .tint(AppTheme.brand)
             }
         }
         .padding(12)

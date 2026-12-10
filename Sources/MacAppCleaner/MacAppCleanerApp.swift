@@ -147,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         installTitleBarMouseMonitorIfNeeded()
+        AppUpdateChecker.shared.scheduleAutomaticCheckIfNeeded()
 
         // 统一配置无冗余系统标题文字的沉浸式窗口（保留左上角红黄绿控制按钮，杜绝标题文字溢出到左侧菜单栏）
         DispatchQueue.main.async { [weak self] in

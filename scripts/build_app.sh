@@ -21,16 +21,21 @@ else
   SIGN_IDENTITY="-"
 fi
 UNIVERSAL_BUILD=true
+PACKAGE_ZIP=false
 
 for arg in "$@"; do
   case "$arg" in
     --native-only)
       UNIVERSAL_BUILD=false
       ;;
+    --zip)
+      PACKAGE_ZIP=true
+      ;;
     -h|--help)
-      echo "用法: ./scripts/build_app.sh [--native-only]"
+      echo "用法: ./scripts/build_app.sh [--native-only] [--zip]"
       echo "  默认构建 Apple Silicon (arm64) + Intel (x86_64) 通用双架构 Release 应用包"
       echo "  --native-only  仅编译当前本机单架构（供本地快速调试）"
+      echo "  --zip          额外使用 ditto 生成保留完整代码签名的 GitHub Releases 更新包 (.zip)"
       exit 0
       ;;
     *)
@@ -111,3 +116,11 @@ rm -rf "$STAGE_DIR"
 
 echo ""
 echo "✅ 打包完成：$FINAL_APP_BUNDLE"
+
+if [[ "$PACKAGE_ZIP" == "true" ]]; then
+  APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$FINAL_APP_BUNDLE/Contents/Info.plist" 2>/dev/null || echo 'dev')"
+  ZIP_OUTPUT="$DIST_DIR/${APP_NAME}-v${APP_VERSION}.zip"
+  rm -f "$ZIP_OUTPUT"
+  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$FINAL_APP_BUNDLE" "$ZIP_OUTPUT"
+  echo "✅ 更新压缩包已生成（可直接上传至 GitHub Release 供应用内一键重启更新）：$ZIP_OUTPUT"
+fi

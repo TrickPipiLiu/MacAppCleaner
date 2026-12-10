@@ -463,5 +463,46 @@ struct Phase5UIUXUpgradeSuite {
         )
         #expect(AppUpdateChecker.evaluateRelease(currentVersion: "1.4.0", payload: samePayload) == .upToDate(current: "1.4.0", latest: "1.4.0"))
     }
+
+    @Test("AppUpdateChecker 自更新签名身份解析、ZIP 资产优先挑选与原子回滚脚本生成")
+    func updateCheckerSelfUpdateSigningAndRollbackScript() {
+        let localCertOutput = """
+        Executable=/Applications/MacAppCleaner.app/Contents/MacOS/MacAppCleaner
+        Identifier=com.trickpipiliu.MacAppCleaner
+        Authority=MacAppCleaner Local
+        """
+        #expect(AppUpdateChecker.parseSigningAuthority(from: localCertOutput) == "MacAppCleaner Local")
+
+        let devIDOutput = """
+        Identifier=com.trickpipiliu.MacAppCleaner
+        Authority=Developer ID Application: Demo Dev (ABCDE12345)
+        Authority=Developer ID Certification Authority
+        """
+        #expect(AppUpdateChecker.parseSigningAuthority(from: devIDOutput) == "Developer ID Application: Demo Dev (ABCDE12345)")
+
+        let adhocOutput = """
+        Identifier=com.trickpipiliu.MacAppCleaner
+        Signature=adhoc
+        """
+        #expect(AppUpdateChecker.parseSigningAuthority(from: adhocOutput) == nil)
+
+        let assets = [
+            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.dmg", browserDownloadURL: "https://example.com/a.dmg"),
+            GitHubReleaseAsset(name: "MacAppCleaner-v1.5.0.zip", browserDownloadURL: "https://example.com/a.zip")
+        ]
+        #expect(AppUpdateChecker.pickAutoInstallZipURL(from: assets)?.absoluteString == "https://example.com/a.zip")
+
+        let script = AppUpdateChecker.buildDetachedReplaceScript(
+            parentPID: 12345,
+            stagedAppPath: "/tmp/stage/MacAppCleaner.app",
+            targetAppPath: "/Applications/MacAppCleaner.app",
+            backupAppPath: "/Applications/.MacAppCleaner-prev.app",
+            cleanupRootDir: "/tmp/stage"
+        )
+        #expect(script.contains("PARENT_PID=12345"))
+        #expect(script.contains("/bin/mv \"$TARGET_APP\" \"$BACKUP_APP\""))
+        #expect(script.contains("/bin/mv \"$BACKUP_APP\" \"$TARGET_APP\""))
+        #expect(script.contains("/usr/bin/open -n \"$TARGET_APP\""))
+    }
 }
 
