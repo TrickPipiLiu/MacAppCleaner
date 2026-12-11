@@ -49,6 +49,16 @@
 
 ## Quick Start
 
+### Option 1: One-Line Terminal Installer (Recommended · Zero Gatekeeper + 10-Year Permission Persistence)
+
+Downloads the latest verified Release, enforces SHA-256 & signature checks, automatically sets up a 10-year local `MacAppCleaner Local` code-signing certificate so future in-app updates keep Full Disk Access intact, and clears quarantine attributes (pass `-s -- --no-cert` to skip local cert setup):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TrickPipiLiu/MacAppCleaner/main/install.sh | bash
+```
+
+### Option 2: Manual Drag-and-Drop
+
 1. Download `MacAppCleaner.zip` or `MacAppCleaner.dmg` from [Releases](https://github.com/TrickPipiLiu/MacAppCleaner/releases) and drag `MacAppCleaner` into `Applications`.
 2. Because open-source builds are ad-hoc signed without paid Apple notarization, approve first launch via **System Settings → Privacy & Security → Open Anyway**, or run:
 
@@ -143,6 +153,7 @@ git push origin v1.5.2
 
 ```text
 MacAppCleaner/
+├── install.sh                     # One-line installer (zero Gatekeeper + SHA-256 + auto 10-year local signing cert)
 ├── Package.swift                  # SwiftPM manifest (zero external dependencies)
 ├── CONTRIBUTING.md                # Contribution guidelines, safety invariants & PR checklist
 ├── docs/
@@ -178,7 +189,7 @@ MacAppCleaner/
 `~/Library/Containers` and `Group Containers` are TCC-protected and require Full Disk Access.
 
 **Q: How do I keep macOS privacy permissions across updates?**
-For personal long-term use, run `./scripts/setup_local_cert.sh --resign-app` once to create and trust a 10-year local self-signed `MacAppCleaner Local` code-signing certificate in your Login Keychain and re-sign `/Applications/MacAppCleaner.app`. After re-granting Full Disk Access once, all future local builds and in-app GitHub updates automatically re-sign with the same certificate so TCC permissions stay intact on your Mac.
+For personal long-term use, install with the one-line installer (`install.sh`) or run `./scripts/setup_local_cert.sh --resign-app` once to create and trust a 10-year local self-signed `MacAppCleaner Local` code-signing certificate in your Login Keychain and re-sign `/Applications/MacAppCleaner.app`. After re-granting Full Disk Access once, all future local builds and in-app GitHub updates automatically re-sign with the same certificate so TCC permissions stay intact on your Mac.
 
 **Q: How do I undo a cleanup?**
 Click **Undo** directly on the floating status toast or open **Cleanup Audit Log** in the sidebar and click **Put Back** on any single item or entire batch.

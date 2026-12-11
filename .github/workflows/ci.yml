@@ -26,12 +26,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Verify shell scripts syntax
+        run: |
+          bash -n install.sh
+          bash -n scripts/build_app.sh
+          bash -n scripts/build_dmg.sh
+          bash -n scripts/release.sh
+          bash -n scripts/setup_local_cert.sh
+          echo "✓ 所有 Shell 脚本语法校验通过"
+
       - name: Run Swift Testing unit & full debug safety audit suite
         run: swift test
 
       - name: Build Universal MacAppCleaner.app & verify signature/architectures
         run: |
-          chmod +x scripts/build_app.sh scripts/build_dmg.sh
+          chmod +x install.sh scripts/build_app.sh scripts/build_dmg.sh scripts/release.sh scripts/setup_local_cert.sh
           ./scripts/build_app.sh
           codesign --verify --deep --strict dist/MacAppCleaner.app
           ARCHS="$(lipo -archs dist/MacAppCleaner.app/Contents/MacOS/MacAppCleaner)"

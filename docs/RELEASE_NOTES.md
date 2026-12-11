@@ -14,6 +14,13 @@
 
 ---
 
+### ⚡ 推荐：终端一行命令安装（零拦截 + 自动配置 10 年免重授权限证书）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TrickPipiLiu/MacAppCleaner/main/install.sh | bash
+```
+> 自动下载校验 SHA-256、清除隔离属性，并在当前 Mac 自动创建/复用 10 年期 `MacAppCleaner Local` 本机签名证书（首次授权「完全磁盘访问」后，后续应用内一键更新永久免重授；加 `-s -- --no-cert` 可跳过证书配置）。
+
 ### 📦 小白用户 30 秒傻瓜式安装指南（Apple Silicon & Intel 通用双架构版）
 
 由于本软件为免费开源项目（未向苹果缴纳每年 $99 商业开发者证书年费），从浏览器下载后**首次打开**如果弹出「未打开 / Apple 无法验证」，请按下面 **3 步纯鼠标操作**即可（仅第一次需要，之后永久正常秒开）：

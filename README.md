@@ -49,6 +49,18 @@
 
 ## 小白 30 秒安装指南（必看）
 
+### 方式一：终端一行命令安装（强烈推荐 · 零拦截 + 10 年自动更新免重授权限）
+
+打开「终端」粘贴下面一行回车，脚本会自动下载最新正式版、校验 SHA-256、清除隔离属性避免系统拦截，并自动为当前 Mac 创建并信任 10 年期本机自签名证书 `MacAppCleaner Local`（后续每次应用内一键更新永久保留「完全磁盘访问权限」，无需重复授权）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TrickPipiLiu/MacAppCleaner/main/install.sh | bash
+```
+
+> 如不想在钥匙串创建本机证书，可在末尾追加 `-s -- --no-cert`（仍享零拦截安装与自动更新）。
+
+### 方式二：图形界面拖拽安装（纯鼠标 3 步）
+
 由于本项目是免费开源软件（未向苹果缴纳每年 \$99 的商业开发者证书年费），从浏览器下载后**第一次打开**可能会弹出系统安全提示框（“未打开 / Apple 无法验证”）。无需敲任何复杂命令，按下面 **3 步纯鼠标点按**即可（仅首次需要，之后永久正常秒开）：
 
 1. **下载并拖入应用程序**：前往 [Releases 下载页](https://github.com/TrickPipiLiu/MacAppCleaner/releases) 优先下载 **`MacAppCleaner.zip`**（双击即可直接解压出文件夹，系统不会拦截压缩包本身；也可下载 `MacAppCleaner.dmg`），把里面的 **`MacAppCleaner`** 图标拖进右侧 **`Applications`（应用程序）** 文件夹，然后去「应用程序」或启动台双击它。
@@ -168,6 +180,7 @@ git push origin v1.5.2
 
 ```text
 MacAppCleaner/
+├── install.sh                     # 一键终端安装脚本（零拦截 + SHA-256 校验 + 自动配置 10 年本机免重授证书）
 ├── Package.swift                  # SwiftPM 包定义（零外部依赖，纯系统原生框架）
 ├── CONTRIBUTING.md                # 开发规范、安全底线、Conventional Commits 与 PR 检查指南
 ├── docs/
@@ -206,7 +219,7 @@ MacAppCleaner/
 `~/Library/Containers`、`Group Containers` 等目录受 TCC 保护，需授予「完全磁盘访问权限」；授权后重新扫描即可。
 
 **Q：如何做到后续更新免重复授予隐私权限？**
-个人长期使用可直接运行仓库提供的一键脚本 `./scripts/setup_local_cert.sh --resign-app`（在当前 Mac 钥匙串生成 10 年有效的 `MacAppCleaner Local` 自签名代码签名证书并重签已安装应用）。完成一次「完全磁盘访问」授权后，后续无论是本地重装还是应用内从 GitHub 一键重启更新，更新器都会自动用同一张本机证书对齐签名，永久保留系统权限（仅对配置了证书的本机生效）。
+个人长期使用可直接通过顶部的一行终端安装命令（`install.sh`），或在已安装后运行 `./scripts/setup_local_cert.sh --resign-app`（在当前 Mac 钥匙串生成 10 年有效的 `MacAppCleaner Local` 自签名代码签名证书并重签已安装应用）。完成一次「完全磁盘访问」授权后，后续无论是本地重装还是应用内从 GitHub 一键重启更新，更新器都会自动用同一张本机证书对齐签名，永久保留系统权限（仅对配置了证书的本机生效）。
 
 **Q：清理后后悔了怎么还原？**
 所有被清理项都安全移入系统废纸篓。你可以直接在清理完成的悬浮提示条点击 **「一键撤销」**，或打开左侧 **「清理审计日志」** 点击任意单条/整批记录右侧的 **「放回原处」**。
