@@ -163,7 +163,8 @@ MacAppCleaner/
 │   ├── generate_dmg_assets.swift  # Retina DMG background & novice PDF guide generator
 │   ├── build_app.sh               # Universal Release build + multi-tier cert detection + self-test + --zip/.sha256
 │   ├── build_dmg.sh               # Unified DMG + clean ZIP + SHA-256 builder (local & CI)
-│   └── release.sh                 # Standardized release helper (--bump / --check / --tag)
+│   ├── release.sh                 # Standardized release helper (--bump / --check / --tag)
+│   └── setup_local_cert.sh        # One-click 10-year local code-signing cert setup & app re-sign
 └── .github/
     ├── workflows/ci.yml           # Daily main/PR CI (swift test + Universal build + concurrency dedup)
     ├── workflows/release.yml      # Dedicated v* tag release pipeline (consistency gate + 6-asset publish)
@@ -177,7 +178,7 @@ MacAppCleaner/
 `~/Library/Containers` and `Group Containers` are TCC-protected and require Full Disk Access.
 
 **Q: How do I keep macOS privacy permissions across updates?**
-Sign local builds with a persistent certificate (`Developer ID`, free Xcode `Apple Development`, or a local self-signed `MacAppCleaner Local` certificate in Keychain Access). `build_app.sh` and the in-app updater automatically detect and align with your signing identity so TCC permissions stay intact.
+For personal long-term use, run `./scripts/setup_local_cert.sh --resign-app` once to create and trust a 10-year local self-signed `MacAppCleaner Local` code-signing certificate in your Login Keychain and re-sign `/Applications/MacAppCleaner.app`. After re-granting Full Disk Access once, all future local builds and in-app GitHub updates automatically re-sign with the same certificate so TCC permissions stay intact on your Mac.
 
 **Q: How do I undo a cleanup?**
 Click **Undo** directly on the floating status toast or open **Cleanup Audit Log** in the sidebar and click **Put Back** on any single item or entire batch.

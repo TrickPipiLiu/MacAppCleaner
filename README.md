@@ -188,7 +188,8 @@ MacAppCleaner/
 │   ├── generate_dmg_assets.swift  # 动态绘制 DMG Retina 引导背景与矢量《首次打不开请点我.pdf》
 │   ├── build_app.sh               # Release 双架构编译 + 多级证书探测 + 安全自检 + --zip/.sha256
 │   ├── build_dmg.sh               # 一键生成带图文指南的 .dmg 镜像与免拦解压版 .zip
-│   └── release.sh                 # 标准化发版辅助脚本（--bump / --check / --tag）
+│   ├── release.sh                 # 标准化发版辅助脚本（--bump / --check / --tag）
+│   └── setup_local_cert.sh        # 一键配置本机 10 年自签名证书并重签应用（更新免重授权限）
 └── .github/
     ├── workflows/ci.yml           # 日常 main/PR 持续集成（swift test + 双架构编译 + 并发去重）
     ├── workflows/release.yml      # 独立 v* 标签发版流水线（一致性校验 + 6 项资产构建与发布）
@@ -205,7 +206,7 @@ MacAppCleaner/
 `~/Library/Containers`、`Group Containers` 等目录受 TCC 保护，需授予「完全磁盘访问权限」；授权后重新扫描即可。
 
 **Q：如何做到后续更新免重复授予隐私权限？**
-如果你在本地构建，只需在「钥匙串访问」创建名为 `MacAppCleaner Local` 的自签名代码签名证书（或登录 Xcode 签发免费 `Apple Development` 证书）并运行一次 `./scripts/build_app.sh` 覆盖安装，之后无论是本地重装还是应用内一键重启更新，系统都会永久记住你的授权。
+个人长期使用可直接运行仓库提供的一键脚本 `./scripts/setup_local_cert.sh --resign-app`（在当前 Mac 钥匙串生成 10 年有效的 `MacAppCleaner Local` 自签名代码签名证书并重签已安装应用）。完成一次「完全磁盘访问」授权后，后续无论是本地重装还是应用内从 GitHub 一键重启更新，更新器都会自动用同一张本机证书对齐签名，永久保留系统权限（仅对配置了证书的本机生效）。
 
 **Q：清理后后悔了怎么还原？**
 所有被清理项都安全移入系统废纸篓。你可以直接在清理完成的悬浮提示条点击 **「一键撤销」**，或打开左侧 **「清理审计日志」** 点击任意单条/整批记录右侧的 **「放回原处」**。
