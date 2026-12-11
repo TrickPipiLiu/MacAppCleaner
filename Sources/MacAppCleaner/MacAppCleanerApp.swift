@@ -147,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         installTitleBarMouseMonitorIfNeeded()
-        AppUpdateChecker.shared.scheduleAutomaticCheckIfNeeded()
+        AppUpdateChecker.shared.start()
 
         // 统一配置无冗余系统标题文字的沉浸式窗口（保留左上角红黄绿控制按钮，杜绝标题文字溢出到左侧菜单栏）
         DispatchQueue.main.async { [weak self] in
@@ -166,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        AppUpdateChecker.shared.stop()
         if let monitor = localMouseMonitor {
             NSEvent.removeMonitor(monitor)
             localMouseMonitor = nil
@@ -413,7 +414,8 @@ struct MacAppCleanerApp: App {
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") {
-                    AppUpdateChecker.shared.checkForUpdatesManually(presentAlert: true)
+                    AppDelegate.shared?.showMainConsoleWindow()
+                    AppUpdateChecker.shared.checkForUpdatesManually()
                 }
             }
 

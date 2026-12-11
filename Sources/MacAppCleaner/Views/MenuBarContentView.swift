@@ -1034,7 +1034,7 @@ struct MenuBarContentView: View {
                 MenuBarCompactSwitchRow(
                     icon: "sparkles.tv.fill",
                     iconTint: AppTheme.brand,
-                    title: "自动检查并预下载新版本",
+                    title: "自动下载更新（手动点击重启）",
                     isOn: $updateChecker.autoCheckEnabled
                 )
 
@@ -1062,7 +1062,7 @@ struct MenuBarContentView: View {
                                 .clipShape(Capsule())
                                 .help(updateChecker.signingStatus.tooltip)
                         }
-                        if let stage = updateChecker.updateStageText ?? updateChecker.lastStatusText {
+                        if let stage = updateChecker.updateStageText {
                             Text(stage)
                                 .font(.system(size: 10))
                                 .foregroundStyle(
@@ -1076,31 +1076,100 @@ struct MenuBarContentView: View {
 
                     Spacer(minLength: 4)
 
-                    if let update = updateChecker.availableUpdate, !updateChecker.isUpdating {
+                    switch updateChecker.status {
+                    case .readyToRestart(let release):
                         Button {
                             dismiss()
-                            updateChecker.presentAvailableUpdatePrompt()
+                            updateChecker.applyStagedUpdateAndRestart()
                         } label: {
-                            Text(updateChecker.isReadyToRestart ? "立即重启 v\(update.latestVersion)" : "重启更新 v\(update.latestVersion)")
+                            Text("立即重启 v\(release.version)")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .padding(.horizontal, 8.5)
                                 .padding(.vertical, 4)
                                 .foregroundStyle(.white)
-                                .background(updateChecker.isReadyToRestart ? AppTheme.sage : AppTheme.brand)
+                                .background(AppTheme.sage)
                                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                    } else {
+                    case .available(let release):
                         Button {
-                            dismiss()
-                            updateChecker.checkForUpdatesManually(presentAlert: true)
+                            updateChecker.applyStagedUpdateOrDownload(release)
+                        } label: {
+                            Text("下载更新 v\(release.version)")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .padding(.horizontal, 8.5)
+                                .padding(.vertical, 4)
+                                .foregroundStyle(.white)
+                                .background(AppTheme.brand)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    case .downloading(_, let progress, _):
+                        Text("下载 \(Int((progress * 100).rounded()))%")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 4)
+                            .foregroundStyle(AppTheme.brand)
+                            .background(AppTheme.brand.opacity(0.11))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    case .verifying:
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("校验中")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(AppTheme.brand)
+                        .background(AppTheme.brand.opacity(0.11))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    case .installing:
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("重启中")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(AppTheme.brand)
+                        .background(AppTheme.brand.opacity(0.11))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    case .upToDate:
+                        Text("已是最新")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 4)
+                            .foregroundStyle(AppTheme.sage)
+                            .background(AppTheme.sage.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    case .failed(_, let release):
+                        Button {
+                            if let release {
+                                updateChecker.downloadAndStage(release, silent: false)
+                            } else {
+                                updateChecker.checkForUpdatesManually()
+                            }
+                        } label: {
+                            Text("失败重试")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .padding(.horizontal, 8.5)
+                                .padding(.vertical, 4)
+                                .foregroundStyle(AppTheme.ochre)
+                                .background(AppTheme.ochre.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    case .idle, .checking:
+                        Button {
+                            updateChecker.checkForUpdatesManually()
                         } label: {
                             HStack(spacing: 4) {
-                                if updateChecker.isChecking || updateChecker.isUpdating {
+                                if updateChecker.isChecking {
                                     ProgressView()
                                         .controlSize(.mini)
                                 }
-                                Text(updateChecker.isUpdating ? "更新中" : (updateChecker.isChecking ? "检查中" : "检查更新"))
+                                Text(updateChecker.isChecking ? "检查中" : "检查更新")
                                     .font(.system(size: 10.5, weight: .semibold))
                             }
                             .padding(.horizontal, 8.5)
@@ -1110,11 +1179,11 @@ struct MenuBarContentView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .disabled(updateChecker.isChecking || updateChecker.isUpdating)
+                        .disabled(updateChecker.isChecking)
                     }
                 }
 
-                if updateChecker.isUpdating {
+                if updateChecker.isUpdating || updateChecker.isPreDownloading {
                     ProgressView(value: updateChecker.downloadProgress)
                         .progressViewStyle(.linear)
                         .tint(AppTheme.brand)

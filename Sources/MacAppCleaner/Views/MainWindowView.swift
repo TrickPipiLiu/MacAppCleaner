@@ -136,6 +136,8 @@ struct MainWindowView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+                UpdateStatusInlineBanner(updater: AppUpdateChecker.shared)
+
                 if !viewModel.hasFullDiskAccess {
                     FullDiskAccessBanner(
                         restrictedSandboxCount: viewModel.restrictedSandboxContainerCount,
@@ -924,46 +926,95 @@ private struct SidebarBottomStatusPod: View {
 
                 Spacer(minLength: 4)
 
-                if let update = updateChecker.availableUpdate, !updateChecker.isUpdating {
+                switch updateChecker.status {
+                case .readyToRestart(let release):
                     Button {
-                        updateChecker.presentAvailableUpdatePrompt()
+                        updateChecker.applyStagedUpdateAndRestart()
                     } label: {
-                        Text(updateChecker.isReadyToRestart ? "立即重启 v\(update.latestVersion)" : "重启更新 v\(update.latestVersion)")
+                        Text("立即重启 v\(release.version)")
                             .font(.system(size: 10, weight: .semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
                             .foregroundStyle(.white)
-                            .background(updateChecker.isReadyToRestart ? AppTheme.sage : AppTheme.brand)
+                            .background(AppTheme.sage)
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help(updateChecker.isReadyToRestart
-                          ? "新版本 v\(update.latestVersion) 已在后台下载并验签就绪，点击 1 秒完成重启更新"
-                          : "发现新版本 v\(update.latestVersion)，点击自动下载并重启更新")
-                } else {
+                    .help("新版本 v\(release.version) 已在后台下载并验签就绪，点击 1 秒完成重启更新")
+                case .available(let release):
                     Button {
-                        updateChecker.checkForUpdatesManually(presentAlert: true)
+                        updateChecker.applyStagedUpdateOrDownload(release)
+                    } label: {
+                        Text("更新 v\(release.version)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .foregroundStyle(.white)
+                            .background(AppTheme.brand)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("发现新版本 v\(release.version)，点击下载并校验")
+                case .downloading(_, let progress, _):
+                    Text("下载 \(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.brand)
+                case .verifying:
+                    HStack(spacing: 3.5) {
+                        ProgressView().controlSize(.mini)
+                        Text("校验中")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(AppTheme.brand)
+                case .installing:
+                    HStack(spacing: 3.5) {
+                        ProgressView().controlSize(.mini)
+                        Text("重启中")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(AppTheme.brand)
+                case .upToDate:
+                    Text("已是最新")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.sage)
+                case .failed(_, let release):
+                    Button {
+                        if let release {
+                            updateChecker.downloadAndStage(release, silent: false)
+                        } else {
+                            updateChecker.checkForUpdatesManually()
+                        }
+                    } label: {
+                        Text("失败重试")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(AppTheme.ochre)
+                    }
+                    .buttonStyle(.plain)
+                case .idle, .checking:
+                    Button {
+                        updateChecker.checkForUpdatesManually()
                     } label: {
                         HStack(spacing: 3.5) {
-                            if updateChecker.isChecking || updateChecker.isUpdating {
+                            if updateChecker.isChecking {
                                 ProgressView()
                                     .controlSize(.mini)
                             } else {
                                 Image(systemName: "arrow.triangle.2.circlepath")
                                     .font(.system(size: 9.5, weight: .semibold))
                             }
-                            Text(updateChecker.isUpdating ? "更新中" : (updateChecker.isChecking ? "检查中…" : "检查更新"))
+                            Text(updateChecker.isChecking ? "检查中…" : "检查更新")
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
                         .foregroundStyle(AppTheme.brand)
                     }
                     .buttonStyle(.plain)
-                    .disabled(updateChecker.isChecking || updateChecker.isUpdating)
+                    .disabled(updateChecker.isChecking)
                     .help("手动向 GitHub Releases 检查最新版本")
                 }
             }
 
-            if updateChecker.isUpdating {
+            if updateChecker.isUpdating || updateChecker.isPreDownloading {
                 ProgressView(value: updateChecker.downloadProgress)
                     .progressViewStyle(.linear)
                     .tint(AppTheme.brand)

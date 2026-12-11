@@ -446,7 +446,7 @@ struct Phase5UIUXUpgradeSuite {
             ]
         )
         let updateOutcome = AppUpdateChecker.evaluateRelease(currentVersion: "1.4.0", payload: newerPayload)
-        if case .updateAvailable(let current, let latest, _, _, _, let directURL) = updateOutcome {
+        if case .updateAvailable(let current, let latest, _, _, _, _, let directURL) = updateOutcome {
             #expect(current == "1.4.0")
             #expect(latest == "1.5.0")
             #expect(directURL?.absoluteString == "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner-1.5.0.dmg")
@@ -522,27 +522,14 @@ struct Phase5UIUXUpgradeSuite {
         ]
         #expect(AppUpdateChecker.pickAutoInstallZipURL(from: assets)?.absoluteString == "https://github.com/TrickPipiLiu/MacAppCleaner/releases/download/v1.5.0/MacAppCleaner-v1.5.0.zip")
 
-        // 3. 非提权与提权替换脚本校验（提权模式严禁直接以 root open，必须经由 launchctl asuser 切回原用户）
-        let userScript = AppUpdateChecker.buildDetachedReplaceScript(
-            parentPID: 12345,
-            stagedAppPath: "/tmp/stage/MacAppCleaner.app",
-            targetAppPath: "/Applications/MacAppCleaner.app",
-            backupAppPath: "/Applications/.MacAppCleaner-prev.app",
-            cleanupRootDir: "/tmp/stage"
-        )
-        #expect(userScript.contains("PARENT_PID=12345"))
+        // 3. 位置参数化非提权与提权替换脚本校验（提权模式严禁直接以 root open，必须经由 launchctl asuser 切回原用户）
+        let userScript = AppUpdateChecker.buildPositionalReplaceScript()
+        #expect(userScript.contains("OLD_PID=\"$1\""))
         #expect(userScript.contains("/bin/mv \"$TARGET_APP\" \"$BACKUP_APP\""))
         #expect(userScript.contains("/bin/mv \"$BACKUP_APP\" \"$TARGET_APP\""))
         #expect(userScript.contains("/usr/bin/open -n \"$TARGET_APP\""))
 
-        let privilegedScript = AppUpdateChecker.buildDetachedReplaceScript(
-            parentPID: 12345,
-            stagedAppPath: "/tmp/stage/MacAppCleaner.app",
-            targetAppPath: "/Applications/MacAppCleaner.app",
-            backupAppPath: "/Applications/.MacAppCleaner-prev.app",
-            cleanupRootDir: "/tmp/stage",
-            relaunchAsUserID: 501
-        )
+        let privilegedScript = AppUpdateChecker.buildPositionalReplaceScript(relaunchAsUserID: 501)
         #expect(privilegedScript.contains("/bin/launchctl asuser 501 /usr/bin/open -n \"$TARGET_APP\""))
 
         // 4. 更新日志 Markdown 符号清洗
