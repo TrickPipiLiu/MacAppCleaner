@@ -82,9 +82,9 @@ xattr -cr /Applications/MacAppCleaner.app && open /Applications/MacAppCleaner.ap
 - **macOS First-Aid Toolbox & Time Machine Local Snapshot Thinner**: Inspects and reclaims `com.apple.TimeMachine.*.local` APFS snapshots (`tmutil`) without touching external backups, alongside 6 zero-file-deletion repair tools.
 - **Unified-Brand Menu Bar Disk + Memory + CPU Control Center**: Features an 18×18pt template shield icon matching the main app icon, customizable APFS free space / Mach VM memory / Darwin CPU indicators, pressure-aware auto-folding Top 3 process lists (with multi-process helper aggregation via `ProcessAttributionHelper`), and explicit confirmation before any gentle quit or cache purge.
 - **Pure-Swift Auto-Updater with Background Pre-Download & Instant Restart**:
-  - Checks GitHub Releases 8 seconds after launch and every 2 hours; silently pre-downloads, verifies `CryptoKit` SHA-256 checksums, validates Bundle ID & `codesign` (blocking official-certificate downgrades), and stages the update for < 1s restart.
-  - Preserves macOS TCC privacy permissions across updates when signed with a persistent certificate (`Developer ID`, free Xcode `Apple Development`, or local self-signed `MacAppCleaner Local`), and uses `launchctl asuser` when replacing `/Applications` with elevated privileges.
-- **Progressive Disclosure Modes, Floating Undo Toast & Full Regression Coverage**: Switch between **Standard** and **Developer** modes in the sidebar; undo cleanups directly from the floating toast or Cleanup History; verified by **83 Debug self-tests + 58 Release self-tests + 22 Swift Testing unit tests**.
+  - Checks GitHub Releases 8 seconds after launch and every 2 hours (with persisted cooldown), surfaces live progress/verification/ready state in both the main-window inline banner and Menu Bar, gracefully falls back to the Release page when launched from a read-only `/Volumes/` DMG, and stages the update for < 1s restart.
+  - Enforces Fail-Closed GitHub/asset host allowlists, mandatory `.zip` + `.zip.sha256` pairing, 256 KB streaming `CryptoKit` SHA-256 verification, `0o700` atomic swap scripts, and pre-swap `codesign` + strict `TeamIdentifier` re-verification; preserves macOS TCC privacy permissions across updates when signed with a persistent certificate (`Developer ID`, free Xcode `Apple Development`, or local self-signed `MacAppCleaner Local`), and uses `launchctl asuser` when replacing `/Applications` with elevated privileges.
+- **Progressive Disclosure Modes, Floating Undo Toast & Full Regression Coverage**: Switch between **Standard** and **Developer** modes in the sidebar; undo cleanups directly from the floating toast or Cleanup History; verified by **83 Debug self-tests + 58 Release self-tests + 26 Swift Testing unit tests**.
 
 ## Keyboard Shortcuts
 
@@ -109,7 +109,7 @@ xattr -cr /Applications/MacAppCleaner.app && open /Applications/MacAppCleaner.ap
 ## Command-Line Self-Test & Unit Tests
 
 ```bash
-# Run all 22 Swift Testing unit tests (including 83 Debug safety & fixture self-tests)
+# Run all 26 Swift Testing unit tests (including 83 Debug safety & fixture self-tests)
 swift test
 
 # Run all 58 offline Release safety boundary self-tests
@@ -164,11 +164,11 @@ MacAppCleaner/
 │   └── Info.plist                 # App metadata, version, and Dock .app drop declaration
 ├── Sources/MacAppCleaner/
 │   ├── MacAppCleanerApp.swift     # App lifecycle, 84pt window chrome engine, menu bar & shortcuts
-│   ├── Core/                      # SafetyGuard, POSIX fts, I/O throttle, ProcessAttribution, AppUpdateChecker & audit suite
+│   ├── Core/                      # SafetyGuard, POSIX fts, I/O throttle, ProcessAttribution, Updater engine & audit suite
 │   ├── Models/                    # Data models and multi-dimensional sort rules
 │   ├── ViewModels/                # AppViewModel coordinator + domain stores
-│   └── Views/                     # Nordic Slate & Royal Indigo design system, dual-mode sidebar, MenuBar & views
-├── Tests/MacAppCleanerTests/      # Swift Testing automated unit test suite (22 tests)
+│   └── Views/                     # Nordic Slate & Royal Indigo design system, inline update banner, sidebar, MenuBar & views
+├── Tests/MacAppCleanerTests/      # Swift Testing automated unit test suite (26 tests)
 ├── scripts/
 │   ├── generate_icon.swift        # CoreGraphics / ImageIO AppIcon.icns generator
 │   ├── generate_dmg_assets.swift  # Retina DMG background & novice PDF guide generator

@@ -102,12 +102,12 @@ curl -fsSL https://raw.githubusercontent.com/TrickPipiLiu/MacAppCleaner/main/ins
 - 弹窗内支持 **内存 / CPU 双览切换** 与 **压力感知自动折叠**（正常负载一行收起，高负载自动展开），自动聚合多进程前台应用（如 Chrome / Cursor 及其全部 Helper 子进程）真实物理内存与 CPU 足迹，所有退出与缓存释放操作均采用显式二次确认（仅发温和退出信号、绝不强杀）。
 
 ### 8. 纯原生自动检查更新 + 后台预下载秒级重启 + 同证书免重授权限
-- **零第三方依赖秒级更新**：启动后 8 秒自动检查、每 2 小时静默巡检 GitHub Releases；发现新版本后后台静默预下载并暂存，点击 **「立即重启更新」** 在 1 秒内完成原子替换与重启（支持「跳过此版本」与清理任务互斥保护）。
-- **多层安全校验与免重授隐私权限**：强制 `CryptoKit` 流式 **SHA-256** 完整性校验 + GitHub 官方 HTTPS 白名单 + 替换前二次 `codesign` 复核 + 防官方证书降级拦截；若使用本机自签名证书（如 `MacAppCleaner Local`）或 `Apple Development` / `Developer ID` 证书签名，应用内重启更新会自动对齐身份并**永久保留 macOS 隐私权限**，无需每次更新后重新授权。
+- **零第三方依赖秒级更新**：启动后 8 秒自动检查、每 2 小时静默巡检 GitHub Releases（持久化冷却窗口防重复请求）；发现新版本后后台静默预下载并暂存，主窗口顶部内联状态条与菜单栏同步呈现下载/校验/就绪状态，点击 **「立即重启更新」** 在 1 秒内完成原子替换与重启（支持「跳过此版本」、清理任务互斥保护及 `/Volumes/` 只读 DMG 挂载降级引导）。
+- **Fail-Closed 多层安全校验与免重授隐私权限**：精确锁定 GitHub Releases 与官方资产直链白名单 + 强制 `.zip` / `.zip.sha256` 双资产配对 + `CryptoKit` 256KB 流式 **SHA-256** 校验 + `0o700` 原子替换脚本 + 替换前二次 `codesign` 与严格 `TeamIdentifier` 复核；若使用本机自签名证书（如 `MacAppCleaner Local`）或 `Apple Development` / `Developer ID` 证书签名，应用内重启更新会自动对齐身份并**永久保留 macOS 隐私权限**，无需每次更新后重新授权。
 
 ### 9. 渐进式披露双模式 + 悬浮一键撤销 Toast + 全量安全回归自检
 - 侧边栏底部支持 **「标准模式」** 与 **「极客与开发模式」** 一键切换，13 大功能收敛为 **7 组手风琴侧边栏**；清理完成后悬浮状态 Toast 支持 **「一键撤销」** 闭环（悬停暂停自动消失），配合永久忽略白名单与审计日志原位还原。
-- 内置 **83 项 Debug 全量安全与动态夹具自检 + 58 项 Release 离线自检 + 22 项 Swift Testing 单元测试**。
+- 内置 **83 项 Debug 全量安全与动态夹具自检 + 58 项 Release 离线自检 + 26 项 Swift Testing 单元测试**。
 
 ## 快捷键速查
 
@@ -134,7 +134,7 @@ curl -fsSL https://raw.githubusercontent.com/TrickPipiLiu/MacAppCleaner/main/ins
 无需打开界面即可运行完整安全边界自检与 Swift Testing 单元测试：
 
 ```bash
-# 运行全部 22 项 Swift Testing 单元测试（含 83 项 Debug 全量安全自检）
+# 运行全部 26 项 Swift Testing 单元测试（含 83 项 Debug 全量安全自检）
 swift test
 
 # 运行 Release 产物自带的 58 项离线安全边界自检
@@ -191,11 +191,11 @@ MacAppCleaner/
 │   └── Info.plist                 # 应用元数据、版本号与 Dock 拖放 .app 声明
 ├── Sources/MacAppCleaner/
 │   ├── MacAppCleanerApp.swift     # 应用生命周期、84pt 窗口事件引擎、菜单栏与全局快捷键
-│   ├── Core/                      # 安全守卫、POSIX fts、I/O 礼让、进程归属、自动更新引擎与自检套件
+│   ├── Core/                      # 安全守卫、POSIX fts、I/O 礼让、进程归属、Updater 自动更新子模块与自检套件
 │   ├── Models/                    # 数据模型与多维排序规则
 │   ├── ViewModels/                # 主协调器 AppViewModel 与独立领域 Store
-│   └── Views/                     # Nordic Slate & Royal Indigo 设计系统、双模式侧边栏、菜单栏与各清理视图
-├── Tests/MacAppCleanerTests/      # Swift Testing 自动化单元测试套件（22 项）
+│   └── Views/                     # Nordic Slate & Royal Indigo 设计系统、内联更新条、双模式侧边栏、菜单栏与各清理视图
+├── Tests/MacAppCleanerTests/      # Swift Testing 自动化单元测试套件（26 项）
 ├── scripts/
 │   ├── generate_icon.swift        # 基于 CoreGraphics / ImageIO 动态绘制生成 AppIcon.icns
 │   ├── generate_dmg_assets.swift  # 动态绘制 DMG Retina 引导背景与矢量《首次打不开请点我.pdf》
@@ -225,7 +225,7 @@ MacAppCleaner/
 所有被清理项都安全移入系统废纸篓。你可以直接在清理完成的悬浮提示条点击 **「一键撤销」**，或打开左侧 **「清理审计日志」** 点击任意单条/整批记录右侧的 **「放回原处」**。
 
 **Q：应用会上传我的隐私数据吗？**
-绝对不会。零统计 SDK、零遥测、零崩溃上报；所有扫描与清理 100% 在本地离线完成。仅在开启「自动检查并预下载新版本」或手动点击「检查更新」时，向 GitHub Releases 官方接口查询最新版本号并下载校验过的安装包，且可在菜单栏设置中随时关闭。
+绝对不会。零统计 SDK、零遥测、零崩溃上报；所有扫描与清理 100% 在本地离线完成。仅在开启「自动下载更新（手动点击重启）」或手动点击「检查更新」时，向 GitHub Releases 官方白名单接口查询最新版本号并下载校验过的安装包，且可在菜单栏设置中随时关闭。
 
 ## 参与贡献
 
